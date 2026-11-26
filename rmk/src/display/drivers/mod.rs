@@ -6,3 +6,5 @@ pub mod lcd_async;
 mod oled_async;
 #[cfg(feature = "ssd1306")]
 mod ssd1306;
+#[cfg(feature = "eink_weact_29")]
+pub mod weact_29;

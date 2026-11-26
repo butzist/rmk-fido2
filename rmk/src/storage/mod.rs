@@ -5,8 +5,11 @@ use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_sync::channel::{Channel, TrySendError};
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
-use embedded_storage::nor_flash::NorFlash;
-use embedded_storage_async::nor_flash::NorFlash as AsyncNorFlash;
+use embedded_storage::nor_flash::{MultiwriteNorFlash, NorFlash};
+use embedded_storage_async::nor_flash::{
+    ErrorType as AsyncErrorType, MultiwriteNorFlash as AsyncMultiwriteNorFlash, NorFlash as AsyncNorFlash,
+    ReadNorFlash as AsyncReadNorFlash,
+};
 use rmk_types::connection::ConnectionType;
 use rmk_types::morse::MorseProfile;
 use sequential_storage::Error as SSError;
@@ -330,6 +333,56 @@ impl From<&config::BehaviorConfig> for BehaviorConfig {
 pub fn async_flash_wrapper<F: NorFlash>(flash: F) -> BlockingAsync<F> {
     embassy_embedded_hal::adapter::BlockingAsync::new(flash)
 }
+
+/// Mutex around a blocking flash driver shared by RMK storage and optional features.
+pub type FlashMutex<F> = Mutex<crate::RawMutex, BlockingAsync<F>>;
+
+/// Async view of a [`FlashMutex`] for the main RMK storage task.
+///
+/// Other features can use a second view of the same mutex. Each operation locks
+/// the driver for its own duration, so RMK storage and FIDO2 never overlap.
+pub struct SharedFlash<'a, F: NorFlash> {
+    inner: &'a FlashMutex<F>,
+    capacity: usize,
+}
+
+impl<'a, F: NorFlash> SharedFlash<'a, F> {
+    pub fn new(inner: &'a FlashMutex<F>) -> Self {
+        let capacity = embassy_futures::block_on(inner.lock()).capacity();
+        Self { inner, capacity }
+    }
+}
+
+impl<F: NorFlash> AsyncErrorType for SharedFlash<'_, F> {
+    type Error = F::Error;
+}
+
+impl<F: NorFlash> AsyncReadNorFlash for SharedFlash<'_, F> {
+    const READ_SIZE: usize = F::READ_SIZE;
+
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        self.inner.lock().await.read(offset, bytes).await
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity
+    }
+}
+
+impl<F: NorFlash> AsyncNorFlash for SharedFlash<'_, F> {
+    const ERASE_SIZE: usize = F::ERASE_SIZE;
+    const WRITE_SIZE: usize = F::WRITE_SIZE;
+
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.inner.lock().await.write(offset, bytes).await
+    }
+
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
+        self.inner.lock().await.erase(from, to).await
+    }
+}
+
+impl<F: MultiwriteNorFlash> AsyncMultiwriteNorFlash for SharedFlash<'_, F> {}
 
 /// Storage for the firmwares that hold no keymap of their own, a split peripheral and a dongle.
 #[cfg(any(feature = "split", feature = "dongle"))]

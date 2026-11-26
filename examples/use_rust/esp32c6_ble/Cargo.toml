@@ -14,15 +14,22 @@ name = "rmk-esp32c6"
 test = false
 bench = false
 
+[features]
+# Opt-in: these pins are free on this example board, but another board may
+# need a different wiring skeleton.
+eink_weact_29 = ["rmk/eink_weact_29"]
+
 [dependencies]
 rmk = { path = "../../../rmk", default-features = false, features = [
     "esp32c6_ble",
+    "fido2",
     "log",
     "storage",
     "vial",
 ] }
 
 embassy-executor = { version = "0.10" }
+embassy-sync = { version = "0.8" }
 esp-alloc = { version = "0.11" }
 esp-backtrace = { version = "0.20", features = [
     "esp32c6",
@@ -35,6 +42,7 @@ esp-println = { version = "0.18", features = ["esp32c6", "log-04"] }
 esp-radio = { version = "1.0.0-beta.1", features = ["esp32c6", "unstable", "ble"] }
 esp-rtos = { version = "0.4", features = ["esp32c6", "esp-radio", "embassy"] }
 esp-storage = { version = "0.10", features = ["embedded-storage", "esp32c6"] }
+static_cell = { version = "2" }
 
 bt-hci = { version = "0.11" }
 
@@ -65,18 +73,14 @@ overflow-checks = false
 # Keep the Embassy patch in sync with rmk/Cargo.toml; patches only apply in the root workspace.
 
 [patch.crates-io]
-embassy-boot                 = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
-embassy-boot-rp              = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
+# Keep only patches that resolve to packages present in this example's lock file.
+# Cargo's vendored/offline mode cannot load unused patch sources.
 embassy-embedded-hal         = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
+embassy-executor-timer-queue = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
 embassy-futures              = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
-embassy-hal-internal         = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
-embassy-nrf                  = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
-embassy-rp                   = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
 embassy-sync                 = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
 embassy-time                 = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
 embassy-time-driver          = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
 embassy-time-queue-utils     = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
 embassy-usb                  = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
 embassy-usb-driver           = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
-embassy-usb-logger           = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }
-embassy-executor-timer-queue = { git = "https://github.com/embassy-rs/embassy", rev = "12b84e3dd8d6b31f045649b84250292c34e024d4" }

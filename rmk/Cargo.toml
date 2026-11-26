@@ -286,6 +286,21 @@ sf32lb52x_ble = ["_ble", "embassy-crypto-rustcrypto/embassy-crypto-p256-ecdh"]
 ## Enable passkey entry support for BLE pairing
 passkey_entry = ["_ble", "rmk-types/passkey_entry"]
 
+## Enable FIDO2/WebAuthn over BLE on ESP32-C6 master firmware.
+## Requires `esp32c6_ble` and a host-provisioned eFuse HMAC key.
+fido2 = [
+    "_ble",
+    "storage",
+    "dep:ctaphid",
+    "dep:ctap2",
+    "dep:p256",
+    "dep:zeroize",
+    "esp-hal?/unstable",
+]
+
+## Enable the SPI WeAct 2.9" black/white/red e-paper driver and status renderer.
+eink_weact_29 = ["display"]
+
 ## Enable feature if you want to use trouble BLE stack
 _ble = ["dep:trouble-host", "dep:bt-hci", "dep:embassy-crypto", "dep:embassy-crypto-rustcrypto", "dep:rand_chacha", "storage", "rmk-types/_ble"]
 
@@ -345,6 +360,15 @@ bt-hci = { version = "0.11", optional = true }
 embassy-crypto = { git = "https://github.com/embassy-rs/embassy.git", rev = "bd35bd7a7d19147c8bcae9c2eda99b25e597294c", optional = true }
 embassy-crypto-rustcrypto = { git = "https://github.com/embassy-rs/embassy.git", rev = "bd35bd7a7d19147c8bcae9c2eda99b25e597294c", optional = true, features = ["embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cmac"] }
 rand_chacha = { version = "0.9", default-features = false, optional = true }
+ctaphid = { git = "https://github.com/pathscale/se-fido.git", rev = "10d60fe44183022984cef958f915343bb2b27fce", package = "se-fido-ctaphid", default-features = false, optional = true }
+ctap2 = { git = "https://github.com/pathscale/se-fido.git", rev = "10d60fe44183022984cef958f915343bb2b27fce", package = "se-fido-ctap2", default-features = false, optional = true }
+p256 = { version = "0.13", default-features = false, features = [
+    "alloc",
+    "arithmetic",
+    "ecdsa",
+    "pkcs8",
+], optional = true }
+zeroize = { version = "1", default-features = false, optional = true }
 trouble-host = { git = "https://github.com/HaoboGu/trouble", rev = "e2d049648820e8c007a9471de26bcd52a6fc8ebb", default-features = false, features = [
     "peripheral",
     "gatt",
@@ -379,7 +403,6 @@ document-features = "0.2"
 [target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
 cortex-m = { version = "0.7" }
 p256-cortex-m4 = { version = "0.1.0-alpha.6", default-features = false, optional = true }
-zeroize = { version = "1", default-features = false, optional = true }
 
 [dev-dependencies]
 embassy-crypto-rustcrypto = { git = "https://github.com/embassy-rs/embassy.git", rev = "bd35bd7a7d19147c8bcae9c2eda99b25e597294c", features = ["embassy-crypto-p256-ecdh"] }

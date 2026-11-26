@@ -8,23 +8,40 @@ mod vial;
 
 use bt_hci::controller::ExternalController;
 use embassy_executor::Spawner;
+use embassy_sync::mutex::Mutex;
 use esp_alloc as _;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
+use esp_hal::hmac::{Hmac, KeyId};
 use esp_hal::rng::TrngSource;
+#[cfg(feature = "eink_weact_29")]
+use esp_hal::spi::{
+    Mode,
+    master::{Config as SpiConfig, Spi},
+};
+#[cfg(feature = "eink_weact_29")]
+use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
 use esp_radio::ble::controller::BleConnector;
 use esp_storage::FlashStorage;
 use rmk::ble::BleTransport;
 use rmk::config::{BehaviorConfig, PositionalConfig, RmkConfig, StorageConfig, VialConfig};
 use rmk::debounce::default_debouncer::DefaultDebouncer;
+#[cfg(feature = "eink_weact_29")]
+use rmk::display::drivers::weact_29::Weact29Eink;
+#[cfg(feature = "eink_weact_29")]
+use rmk::display::{DisplayProcessor, Weact29Renderer};
+#[cfg(feature = "eink_weact_29")]
+use rmk::embassy_time::Duration;
+use rmk::fido2::FidoService;
 use rmk::host::HostService;
 use rmk::keyboard::Keyboard;
 use rmk::matrix::Matrix;
 use rmk::processor::builtin::wpm::WpmProcessor;
-use rmk::storage::async_flash_wrapper;
+use rmk::storage::{FlashMutex, SharedFlash, async_flash_wrapper};
 use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
+use static_cell::StaticCell;
 
 use crate::keymap::*;
 use crate::vial::{VIAL_KEYBOARD_DEF, VIAL_KEYBOARD_ID};
@@ -47,9 +64,12 @@ async fn main(_s: Spawner) {
     let controller: ExternalController<_, 64> = ExternalController::new(connector);
     let central_addr = [0x18, 0xe2, 0x21, 0x80, 0xc0, 0xc7];
 
-    // Initialize the flash
-    let flash = FlashStorage::new(peripherals.FLASH);
-    let flash = async_flash_wrapper(flash);
+    // One flash driver is shared by RMK storage and the FIDO2 credential store.
+    // The FIDO2 partition is the sector immediately before RMK's storage range.
+    static FLASH: StaticCell<FlashMutex<FlashStorage>> = StaticCell::new();
+    let flash = FLASH.init(Mutex::new(async_flash_wrapper(FlashStorage::new(peripherals.FLASH))));
+    const FIDO_FLASH_RANGE: core::ops::Range<u32> = 0x3e_0000..0x3f_0000;
+    let hmac = Hmac::new(peripherals.HMAC);
 
     // Initialize the IO pins
     let (row_pins, col_pins) = config_matrix_pins_esp!(peripherals: peripherals, input: [GPIO6, GPIO7, GPIO20, GPIO21], output: [GPIO3, GPIO4, GPIO5]);
@@ -74,7 +94,7 @@ async fn main(_s: Spawner) {
     let per_key_config = PositionalConfig::default();
     let (keymap, mut storage) = initialize_keymap_and_storage(
         &mut keymap_data,
-        flash,
+        SharedFlash::new(flash),
         &storage_config,
         &mut behavior_config,
         &per_key_config,
@@ -90,6 +110,30 @@ async fn main(_s: Spawner) {
 
     let mut ble_transport = BleTransport::new(controller, central_addr, rmk_config).with_host_service(&host_service);
     let mut wpm_processor = WpmProcessor::new();
+    let mut fido = FidoService::new(flash, FIDO_FLASH_RANGE, hmac, KeyId::Key0);
 
-    run_all!(matrix, storage, ble_transport, wpm_processor, keyboard).await;
+    #[cfg(feature = "eink_weact_29")]
+    {
+        let spi = Spi::new(
+            peripherals.SPI2,
+            SpiConfig::default()
+                .with_frequency(Rate::from_mhz(2))
+                .with_mode(Mode::_0),
+        )
+        .unwrap()
+        .into_async()
+        .with_sck(peripherals.GPIO10)
+        .with_mosi(peripherals.GPIO11);
+        let cs = Output::new(peripherals.GPIO12, Level::High, OutputConfig::default());
+        let dc = Output::new(peripherals.GPIO13, Level::Low, OutputConfig::default());
+        let rst = Output::new(peripherals.GPIO14, Level::High, OutputConfig::default());
+        let busy = Input::new(peripherals.GPIO15, InputConfig::default().with_pull(Pull::None));
+        let eink = Weact29Eink::new(spi, cs, dc, rst, busy);
+        let mut eink = DisplayProcessor::with_renderer(eink, Weact29Renderer::default())
+            .with_min_render_interval(Duration::from_secs(1));
+        run_all!(matrix, storage, ble_transport, wpm_processor, keyboard, fido, eink).await;
+    }
+
+    #[cfg(not(feature = "eink_weact_29"))]
+    run_all!(matrix, storage, ble_transport, wpm_processor, keyboard, fido).await;
 }

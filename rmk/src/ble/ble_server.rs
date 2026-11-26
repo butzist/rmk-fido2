@@ -48,6 +48,8 @@ pub(crate) struct Server {
     device_config_service: DeviceConfigurationService,
     #[cfg(feature = "dongle")]
     pub(crate) dongle_event_service: DongleEventService,
+    #[cfg(feature = "fido2")]
+    pub(crate) fido_service: FidoGattService,
 }
 
 struct ProfileName {
@@ -170,6 +172,21 @@ pub(crate) struct DongleEventService {
     #[cfg(feature = "custom_message")]
     #[characteristic(uuid = CUSTOM_TO_KEYBOARD_UUID, write_without_response, permissions(encrypted))]
     pub(crate) custom_to_keyboard: heapless::Vec<u8, { crate::custom_message::CustomMessage::POSTCARD_MAX_SIZE }>,
+}
+
+/// FIDO2-over-BLE GATT service (CTAPHID packets over the standard 0xFFFD service).
+#[cfg(feature = "fido2")]
+#[gatt_service(uuid = "0000fffd-0000-1000-8000-00805f9b34fb")]
+pub(crate) struct FidoGattService {
+    /// Host writes 64-byte CTAPHID output reports here.
+    #[characteristic(uuid = "0000f1d0-0000-1000-8000-00805f9b34fb", write, write_without_response)]
+    pub(crate) control_point: heapless::Vec<u8, 64>,
+    /// Firmware notifies 64-byte CTAPHID input reports here.
+    #[characteristic(uuid = "0000f1da-0000-1000-8000-00805f9b34fb", notify)]
+    pub(crate) status: heapless::Vec<u8, 64>,
+    /// CTAPHID protocol version 1.
+    #[characteristic(uuid = "0000f1db-0000-1000-8000-00805f9b34fb", read, value = 1)]
+    pub(crate) protocol_version: u8,
 }
 
 /// Rynk-over-GATT transport. The host writes request chunks to `output_data`;

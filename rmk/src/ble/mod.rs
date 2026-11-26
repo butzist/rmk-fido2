@@ -680,17 +680,49 @@ async fn gatt_events_task(
     let mut passkey_state = PasskeyInputState::new();
 
     loop {
-        #[cfg(feature = "passkey_entry")]
-        let Some(event) = next_gatt_event(conn, &mut passkey_state).await else {
-            continue;
+        #[cfg(feature = "fido2")]
+        let event = {
+            let gatt_event = async {
+                #[cfg(feature = "passkey_entry")]
+                {
+                    next_gatt_event(conn, &mut passkey_state).await
+                }
+                #[cfg(not(feature = "passkey_entry"))]
+                {
+                    Some(conn.next().await)
+                }
+            };
+            match select(gatt_event, crate::fido2::FIDO_RESPONSE.receive()).await {
+                Either::First(Some(event)) => event,
+                Either::First(None) => continue,
+                Either::Second((response_profile, packet)) => {
+                    if response_profile == profile_id {
+                        let value = heapless::Vec::from_slice(&packet).expect("64-byte CTAPHID packet");
+                        if let Err(e) = server.fido_service.status.notify(conn, &value, true).await {
+                            warn!("[fido2] failed to notify CTAPHID packet: {:?}", e);
+                        }
+                    }
+                    continue;
+                }
+            }
         };
-        #[cfg(not(feature = "passkey_entry"))]
-        let event = conn.next().await;
+        #[cfg(not(feature = "fido2"))]
+        let event = {
+            #[cfg(feature = "passkey_entry")]
+            let Some(event) = next_gatt_event(conn, &mut passkey_state).await else {
+                continue;
+            };
+            #[cfg(not(feature = "passkey_entry"))]
+            let event = conn.next().await;
+            event
+        };
 
         match event {
             GattConnectionEvent::Disconnected { reason } => {
                 #[cfg(feature = "passkey_entry")]
                 passkey_state.clear();
+                #[cfg(feature = "fido2")]
+                crate::fido2::on_disconnect();
                 info!("[gatt] disconnected: {:?}", reason);
                 break;
             }
@@ -786,6 +818,25 @@ async fn gatt_events_task(
                             cccd_updated = true;
                         } else if event.handle() == hid_control_point.handle {
                             control_point_write = true;
+                        } else if {
+                            #[cfg(feature = "fido2")]
+                            {
+                                event.handle() == server.fido_service.control_point.handle
+                            }
+                            #[cfg(not(feature = "fido2"))]
+                            {
+                                false
+                            }
+                        } {
+                            #[cfg(feature = "fido2")]
+                            if profile_id == crate::state::current_profile() {
+                                let mut packet = [0u8; 64];
+                                let len = data.len().min(packet.len());
+                                packet[..len].copy_from_slice(&data[..len]);
+                                if crate::fido2::FIDO_REQUEST.try_send((profile_id, packet)).is_err() {
+                                    warn!("[fido2] CTAPHID request queue full, dropping packet");
+                                }
+                            }
                         } else if is_custom_message {
                             #[cfg(all(feature = "dongle", feature = "custom_message"))]
                             match postcard::from_bytes::<crate::custom_message::CustomMessage>(data) {
