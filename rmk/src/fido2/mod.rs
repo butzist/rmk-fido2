@@ -20,7 +20,7 @@ use ctap2::{
 };
 
 #[cfg(feature = "esp32c6_ble")]
-use ctap2::Status;
+use ctap2::{AsyncAuthenticator, AsyncUserPresence, Status};
 use embassy_sync::channel::Channel;
 use embedded_storage_async::nor_flash::MultiwriteNorFlash as AsyncMultiwriteNorFlash;
 
@@ -36,6 +36,8 @@ use embedded_storage::nor_flash::MultiwriteNorFlash;
 use esp_hal::hmac::{Hmac, KeyId};
 
 pub use presence::FIDO2_PRESENCE_USER_ID;
+#[cfg(feature = "esp32c6_ble")]
+use store::AsyncFidoStore;
 pub use store::{FidoStore, MAX_CREDENTIALS};
 
 const DEBUG_TOKEN_LEN: usize = 32;
@@ -66,7 +68,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 }
 
 #[cfg(feature = "esp32c6_ble")]
-use self::backend::C6KeyDerivation;
+use self::backend::{AsyncFidoBackend, AsyncKeyDerivation, C6KeyDerivation};
 use self::backend::{FidoBackend, KeyDerivation};
 #[cfg(feature = "esp32c6_ble")]
 use self::presence::PRESENCE_EVENTS;
@@ -170,6 +172,27 @@ async fn send_packets(profile_id: u8, packets: Vec<[u8; 64]>) {
     }
 }
 
+#[cfg(feature = "esp32c6_ble")]
+async fn process_ctap_request_async<'flash, F, K, P>(
+    derivation: K,
+    store: FidoStore<'flash, F>,
+    presence: P,
+    request: &Bytes,
+    now_ms: u64,
+) -> Vec<u8>
+where
+    F: AsyncMultiwriteNorFlash + 'flash,
+    K: AsyncKeyDerivation,
+    P: AsyncUserPresence,
+{
+    let store = AsyncFidoStore::new(store);
+    store.ensure_initialized().await;
+    let backend = AsyncFidoBackend::new(derivation, store.clone());
+    AsyncAuthenticator::new(backend, store, presence, authenticator_config())
+        .process(request, now_ms)
+        .await
+}
+
 /// FIDO2 background service.
 ///
 /// Add this to `run_all!` on the ESP32-C6 master. The flash partition must be
@@ -229,8 +252,8 @@ where
                     send_packets(profile_id, packets).await;
                 }
                 ctaphid::Action::Cancel { cid } => {
-                    // CANCEL outside the presence wait is handled after the
-                    // synchronous CTAP call returns to this loop.
+                    // A CANCEL outside the presence wait has no CTAP operation
+                    // to interrupt yet; keep the channel abort behavior.
                     publish_event(FidoStatusEvent(FidoStatus::Cancelled));
                     ctaphid.abort(cid);
                 }
@@ -302,9 +325,10 @@ where
                     }
 
                     let flash = SharedFlash::new(self.flash);
-                    let store = FidoStore::new(flash, self.flash_range.clone());
+                    let store = FidoStore::new_uninitialized(flash, self.flash_range.clone());
                     let derivation = C6KeyDerivation::new(&mut self.hmac, self.key_id);
-                    let response = process_ctap_request(derivation, store, ReadyPresence, &request, packet_now_ms);
+                    let response =
+                        process_ctap_request_async(derivation, store, ReadyPresence, &request, packet_now_ms).await;
                     let status = match Status::from_code(response[0]) {
                         Some(Status::Ok) => FidoStatus::Success,
                         Some(Status::KeepaliveCancel) => FidoStatus::Cancelled,

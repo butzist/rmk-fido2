@@ -150,18 +150,21 @@ flowchart TD
     K --> F
     K -. "CANCEL for cid" .-> X["Publish FIDO CANCELLED; send KEEPALIVE_CANCEL"]
     H --> Q["Enqueue CTAPHID error reply"]
-    N --> O["Authenticator::process"]
+    N --> O["AsyncAuthenticator::process"]
     O --> R["Publish FIDO OK or FIDO FAILED"]
     R --> P["Fragment response with ctaphid.response"]
     P --> Q
 ```
 
+Firmware runs `AsyncAuthenticator` so credential-store and HMAC waits yield to
+the executor. The synchronous authenticator path remains for host tests.
+
 ### Credential registration
 
 ```mermaid
 flowchart TD
-    A["MAKE_CREDENTIAL reaches Authenticator::process"] --> B["ReadyPresence returns UP true, UV false"]
-    B --> C["C6Backend::create_key"]
+    A["MAKE_CREDENTIAL reaches AsyncAuthenticator::process"] --> B["ReadyPresence returns UP true, UV false"]
+    B --> C["AsyncC6Backend::create_key"]
     C --> D["Persist next counter and HMAC it into a 32-byte key handle"]
     D --> E["Derive P-256 scalar from eFuse HMAC and key handle"]
     E --> F["Compute public key and zeroize seed"]
@@ -175,7 +178,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["GET_ASSERTION reaches Authenticator::process"] --> B["ReadyPresence returns UP true, UV false"]
+    A["GET_ASSERTION reaches AsyncAuthenticator::process"] --> B["ReadyPresence returns UP true, UV false"]
     B --> C{"allowList present?"}
     C -- "Yes" --> D["Look up credential ids and require matching RP"]
     C -- "No" --> E["List discoverable credentials for RP"]
@@ -184,7 +187,7 @@ flowchart TD
     F -- "No" --> G["Return NoCredentials"]
     F -- "Yes" --> H["Increment and persist global sign counter"]
     H --> I["Build authenticatorData with counter and UP flag"]
-    I --> J["C6Backend::sign re-derives scalar and DER-signs authData plus clientDataHash"]
+    I --> J["AsyncC6Backend::sign re-derives scalar and DER-signs authData plus clientDataHash"]
     J --> K["Zeroize derived scalar"]
     K --> L["Return assertion with id, authData, signature, and counter"]
 ```
@@ -557,9 +560,10 @@ still need hardware validation.
   dedicated two-key combo. `GET_ASSERTION` also requires it unless the firmware
   is built with `silent_auth` and the request sets `up=false` with a non-empty
   allow list (ADR-036).
-- CTAPHID CANCEL interrupts the presence wait and answers `KeepaliveCancel`. An
-  operation already inside `Authenticator::process` still finishes because that
-  call is synchronous. KEEPALIVE is sent while waiting for user presence.
+- CTAPHID CANCEL interrupts the presence wait and answers `KeepaliveCancel`.
+  `AsyncAuthenticator` yields during store and HMAC work, but a CTAP operation
+  already in progress still finishes: dropping its future could interrupt a
+  flash write. KEEPALIVE is sent while waiting for user presence.
 - Only one concurrent CTAPHID session is supported; the channel state is shared
   by the BLE profiles.
 - The credential store holds at most 16 credentials.

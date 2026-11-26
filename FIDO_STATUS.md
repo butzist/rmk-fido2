@@ -225,18 +225,16 @@ or BLE disconnect.
 ### ADR-027 — Bounded HMAC polling: Accepted
 
 Limit esp-hal HMAC busy polling to a fixed attempt count and fail the CTAP
-request if the peripheral never becomes ready. The CTAP `Backend` trait is
-synchronous, so this loop cannot yield to the executor; cooperative yielding
-would require an async CTAP fork.
+request if the peripheral never becomes ready. The bounded loop remains the
+backstop for the async path added in ADR-037, which yields between polls.
 
 ### ADR-028 — Async CTAP API prototype: Accepted
 
 Prototype additive `AsyncBackend`, `AsyncCredentialStore`, `AsyncUserPresence`,
 and `AsyncAuthenticator::process` in `butzist/se-fido` on branch
 `async-ctap-api`. Keep the synchronous API unchanged and provide blanket
-adapters for existing synchronous implementations. This branch is for a future
-upstream PR; RMK firmware still uses the synchronous API until the prototype is
-reassessed.
+adapters for existing synchronous implementations. The branch was merged into
+the fork's `master`; ADR-037 adopts it in firmware.
 
 ### ADR-029 — Upstream Linux check fix: Accepted
 
@@ -302,6 +300,15 @@ derive this decision from transient device status. The allow-list and CBOR check
 fail closed, and `se-fido` independently rejects silent requests without an
 allow list.
 
+### ADR-037 — Async firmware CTAP processing: Accepted
+
+Use `AsyncAuthenticator` in the ESP32-C6 FIDO task with async credential-store,
+backend, and HMAC-polling adapters. Initialize the credential store
+asynchronously before processing a request. Keep the synchronous API for host
+tests and other callers. Do not cancel an in-flight CTAP operation by dropping
+its future: a flash write could be interrupted. CANCEL still ends only the
+presence wait (ADR-020, TD-004).
+
 ## Prioritized TODOs
 
 ### P0 — FIDO2 feature
@@ -354,15 +361,16 @@ allow list.
 - [x] TODO-034: Implement a protected firmware command that accepts an `HMAC_DOWN_JTAG` token and runs the hardware JTAG-enable sequence for the authenticated USB debug profile.
 - [x] TODO-035: Provide scripts, `just` recipes, and an ordered runbook for key generation, eFuse burning, signed images, JTAG/Secure Boot lockdown, flash-encryption release mode, and encrypted updates.
 - [x] TODO-036: Support CTAP `up=false` assertions behind the example's `silent_auth` feature, with allow-list and CBOR checks covered by host tests.
+- [x] TODO-037: Switch ESP32-C6 firmware to `AsyncAuthenticator` with async store/backend adapters and yielding HMAC polls.
 
 ## TECHDEBT
 
-### TD-001 — Synchronous bridge in FIDO store
+### TD-001 — Synchronous bridge in FIDO store (resolved for firmware)
 
-`se-fido` traits are synchronous while RMK flash access is async. The FIDO store
-calls `embassy_futures::block_on` around `SharedFlash` operations, which acquire
-the shared mutex per operation. Acceptable on single-core C6; never add a path
-that holds the mutex across `Authenticator::process`.
+Firmware now uses `AsyncFidoStore` and `AsyncAuthenticator`; store initialization,
+credential operations, and HMAC waits no longer call `block_on`. The synchronous
+`CredentialStore` adapter remains for host tests and uses per-operation
+`block_on`. Never add a path that holds the flash mutex across a CTAP operation.
 
 ### TD-002 — CTAPHID channel state is global
 
@@ -376,11 +384,13 @@ The driver uses BinaryColor for compatibility with RMK renderers. Every flush
 writes a blank red RAM plane; a dedicated tri-color renderer is needed before
 the red channel can show status.
 
-### TD-004 — CANCEL cannot interrupt synchronous CTAP processing
+### TD-004 — CANCEL cannot interrupt CTAP processing after presence
 
 CANCEL now interrupts the presence wait and answers `KeepaliveCancel` (ADR-020).
-Only an operation already inside `Authenticator::process` still finishes. Track
-this before claiming full CTAPHID conformance.
+`AsyncAuthenticator` can yield during store and HMAC work, but `FidoService`
+awaits the whole operation. Dropping that future at an arbitrary await could
+cancel a flash write mid-sequence, so cancellation needs explicit safe points.
+Track this before claiming full CTAPHID conformance.
 
 ### TD-005 — `/tmp` scratch clones (resolved)
 
@@ -407,13 +417,11 @@ forces a full refresh after eight partials. No panel LUT tuning, timing
 measurement, or ghosting assessment has been done on hardware. Treat the
 partial path as provisional until TODO-018 passes.
 
-### TD-009 — HMAC busy polling is synchronous
+### TD-009 — HMAC busy polling yields in firmware
 
-`C6KeyDerivation` polls esp-hal HMAC busy results inside the synchronous CTAP
-backend. The loop is bounded to 1024 attempts and returns `BackendError::Failed`
-instead of spinning forever. It still cannot yield between polls because the
-selected CTAP `Backend` trait is synchronous; an async CTAP fork would be needed
-for cooperative yielding.
+`C6KeyDerivation` has a bounded synchronous path for host-facing use and an
+`AsyncKeyDerivation` path for ESP32-C6 firmware. The async path yields for 10 µs
+between polls and keeps the 1024-attempt cap as a backstop.
 
 ### TD-010 — Signed/encrypted image pipeline is unvalidated on hardware
 
@@ -450,13 +458,12 @@ images and the archived per-board key.
   output (sleeping/status fields/battery bar/FIDO status; full-refresh request
   on connection change with `_ble`). No SPI driver is mocked.
 - Async audit: FIDO GATT/channel/timer waits and e-paper SPI/timer waits are
-  genuinely async. Presence key tracking is synchronous. The CTAP store's
-  `block_on` calls stay inside per-operation flash access and never hold the
-  flash mutex across `Authenticator::process`. HMAC busy polling remains
-  synchronous but is bounded to 1024 attempts (TD-009). An additive async CTAP
-  API is prototyped on `butzist/se-fido@async-ctap-api` and merged into the
-  fork's `master` (TD-028); firmware has not switched to it. The separate
-  `transport-mac` fix is upstream PR `pathscale/se-fido#2` (TD-029).
+  genuinely async. Presence key tracking is synchronous. Firmware runs
+  `AsyncAuthenticator` with async store and HMAC adapters (ADR-037); the
+  synchronous `CredentialStore` adapter remains for host tests only. HMAC busy
+  polling yields between polls and stays bounded to 1024 attempts (TD-009).
+  The separate `transport-mac` fix is upstream PR `pathscale/se-fido#2`
+  (TD-029).
 - Dependency: `ctaphid` and `ctap2` now come from `butzist/se-fido@master`,
   resolved to `544a975` in `rmk/Cargo.lock` and the ESP32-C6 example lockfile
   (TD-030).

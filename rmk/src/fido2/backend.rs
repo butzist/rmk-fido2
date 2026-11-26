@@ -7,7 +7,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use ctap2::{Backend, BackendError, NewKey, UvPolicy};
+use ctap2::{AsyncBackend, Backend, BackendError, NewKey, UvPolicy};
 use embedded_storage_async::nor_flash::MultiwriteNorFlash as AsyncMultiwriteNorFlash;
 use p256::PublicKey;
 use p256::ecdsa::DerSignature;
@@ -16,9 +16,11 @@ use p256::ecdsa::signature::Signer;
 use zeroize::Zeroize;
 
 #[cfg(feature = "esp32c6_ble")]
+use embassy_time::Timer;
+#[cfg(feature = "esp32c6_ble")]
 use esp_hal::hmac::{Hmac, HmacPurpose, KeyId};
 
-use super::store::FidoStore;
+use super::store::{AsyncFidoStore, FidoStore};
 
 const KEY_DERIVATION_DOMAIN: &[u8] = b"rmk-fido2/p256/v1";
 const RANDOM_DOMAIN: &[u8] = b"rmk-fido2/random/v1";
@@ -29,6 +31,11 @@ const HMAC_POLL_LIMIT: usize = 1024;
 /// Deterministic key material source, backed by eFuse HMAC in firmware.
 pub(crate) trait KeyDerivation {
     fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError>;
+}
+
+#[allow(async_fn_in_trait)]
+pub(crate) trait AsyncKeyDerivation {
+    async fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError>;
 }
 
 /// CTAP2 backend using derived P-256 scalars and software ECDSA signing.
@@ -101,7 +108,7 @@ where
 
     fn create_key(&mut self, _rp_id: &str, _user_id: &[u8], _uv: UvPolicy) -> Result<NewKey, BackendError> {
         let mut handle = [0u8; ctap2::CREDENTIAL_ID_LEN];
-        self.random(&mut handle);
+        Backend::random(self, &mut handle);
         let signing_key = self.signing_key(&handle)?;
         let public_key = PublicKey::from_sec1_bytes(signing_key.verifying_key().to_encoded_point(false).as_bytes())
             .map_err(|_| BackendError::Failed(String::from("invalid derived public key")))?;
@@ -120,6 +127,96 @@ where
 
     /// Private keys are derived, so removing the credential is sufficient.
     fn delete_key(&mut self, _handle: &[u8]) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
+
+/// Async CTAP2 backend for firmware. Flash and HMAC waits can yield here.
+pub(crate) struct AsyncFidoBackend<'flash, F, K>
+where
+    F: AsyncMultiwriteNorFlash + 'flash,
+    K: AsyncKeyDerivation,
+{
+    derivation: K,
+    store: AsyncFidoStore<'flash, F>,
+}
+
+impl<'flash, F, K> AsyncFidoBackend<'flash, F, K>
+where
+    F: AsyncMultiwriteNorFlash + 'flash,
+    K: AsyncKeyDerivation,
+{
+    pub(crate) fn new(derivation: K, store: AsyncFidoStore<'flash, F>) -> Self {
+        Self { derivation, store }
+    }
+
+    async fn signing_key(&mut self, handle: &[u8]) -> Result<SigningKey, BackendError> {
+        for counter in 0u8..=u8::MAX {
+            let mut seed = [0u8; DERIVED_KEY_LEN];
+            self.derivation
+                .derive(KEY_DERIVATION_DOMAIN, handle, &[counter], &mut seed)
+                .await?;
+            let key = SigningKey::from_slice(&seed).ok();
+            seed.zeroize();
+            if let Some(key) = key {
+                return Ok(key);
+            }
+        }
+        Err(BackendError::Failed(String::from(
+            "key derivation did not yield a valid P-256 scalar",
+        )))
+    }
+}
+
+impl<F, K> AsyncBackend for AsyncFidoBackend<'_, F, K>
+where
+    F: AsyncMultiwriteNorFlash,
+    K: AsyncKeyDerivation,
+{
+    async fn random(&mut self, out: &mut [u8]) {
+        let counter = match self.store.next_random_counter().await {
+            Ok(counter) => counter,
+            Err(_) => {
+                out.fill(0);
+                return;
+            }
+        };
+        for (chunk_idx, chunk) in out.chunks_mut(DERIVED_KEY_LEN).enumerate() {
+            let counter_bytes = (counter.wrapping_add(chunk_idx as u64)).to_be_bytes();
+            let mut block = [0u8; DERIVED_KEY_LEN];
+            if self
+                .derivation
+                .derive(RANDOM_DOMAIN, &counter_bytes, &[], &mut block)
+                .await
+                .is_err()
+            {
+                chunk.fill(0);
+                continue;
+            }
+            chunk.copy_from_slice(&block[..chunk.len()]);
+            block.zeroize();
+        }
+    }
+
+    async fn create_key(&mut self, _rp_id: &str, _user_id: &[u8], _uv: UvPolicy) -> Result<NewKey, BackendError> {
+        let mut handle = [0u8; ctap2::CREDENTIAL_ID_LEN];
+        self.random(&mut handle).await;
+        let signing_key = self.signing_key(&handle).await?;
+        let public_key = PublicKey::from_sec1_bytes(signing_key.verifying_key().to_encoded_point(false).as_bytes())
+            .map_err(|_| BackendError::Failed(String::from("invalid derived public key")))?;
+        Ok(NewKey {
+            handle: ctap2::Bytes::copy_from_slice(&handle),
+            public_key,
+        })
+    }
+
+    async fn sign(&mut self, handle: &[u8], message: &[u8]) -> Result<Vec<u8>, BackendError> {
+        let signing_key = self.signing_key(handle).await?;
+        let signature: DerSignature = signing_key.sign(message);
+        Ok(signature.to_bytes().to_vec())
+    }
+
+    async fn delete_key(&mut self, _handle: &[u8]) -> Result<(), BackendError> {
         Ok(())
     }
 }
@@ -173,6 +270,43 @@ impl<'hmac, 'hw> C6KeyDerivation<'hmac, 'hw> {
         }
         Err(BackendError::Failed(String::from("HMAC busy timeout")))
     }
+
+    async fn hmac3_async(&mut self, a: &[u8], b: &[u8], c: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
+        self.hmac.init();
+        if self.hmac.configure(HmacPurpose::ToUser, self.key_id).is_err() {
+            return Err(BackendError::Failed(String::from(
+                "HMAC eFuse key is missing or has the wrong purpose",
+            )));
+        }
+        for part in [a, b, c] {
+            if part.is_empty() {
+                continue;
+            }
+            let mut remaining = part;
+            for _ in 0..HMAC_POLL_LIMIT {
+                match self.hmac.update(remaining) {
+                    Ok(rest) => {
+                        remaining = rest;
+                        if remaining.is_empty() {
+                            break;
+                        }
+                    }
+                    Err(_) => {}
+                }
+                Timer::after_micros(10).await;
+            }
+            if !remaining.is_empty() {
+                return Err(BackendError::Failed(String::from("HMAC busy timeout")));
+            }
+        }
+        for _ in 0..HMAC_POLL_LIMIT {
+            if self.hmac.finalize(out).is_ok() {
+                return Ok(());
+            }
+            Timer::after_micros(10).await;
+        }
+        Err(BackendError::Failed(String::from("HMAC busy timeout")))
+    }
 }
 
 #[cfg(feature = "esp32c6_ble")]
@@ -183,4 +317,14 @@ impl KeyDerivation for C6KeyDerivation<'_, '_> {
 }
 
 #[cfg(feature = "esp32c6_ble")]
+impl AsyncKeyDerivation for C6KeyDerivation<'_, '_> {
+    async fn derive(&mut self, domain: &[u8], a: &[u8], b: &[u8], out: &mut [u8]) -> Result<(), BackendError> {
+        self.hmac3_async(domain, a, b, out).await
+    }
+}
+
+#[cfg(feature = "esp32c6_ble")]
 pub(crate) type C6Backend<'hmac, 'hw, 'flash, F> = FidoBackend<'flash, F, C6KeyDerivation<'hmac, 'hw>>;
+
+#[cfg(feature = "esp32c6_ble")]
+pub(crate) type AsyncC6Backend<'hmac, 'hw, 'flash, F> = AsyncFidoBackend<'flash, F, C6KeyDerivation<'hmac, 'hw>>;

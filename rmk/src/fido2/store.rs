@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::Range;
 
-use ctap2::{Bytes, Credential, CredentialStore, StoreError, Text, UvPolicy};
+use ctap2::{AsyncCredentialStore, Bytes, Credential, CredentialStore, StoreError, Text, UvPolicy};
 use embassy_futures::block_on;
 use embedded_storage_async::nor_flash::{MultiwriteNorFlash as AsyncMultiwriteNorFlash, NorFlash as AsyncNorFlash};
 use sequential_storage::Error as SSError;
@@ -146,7 +146,7 @@ struct StoreInner<F: AsyncMultiwriteNorFlash> {
 impl<F: AsyncMultiwriteNorFlash> StoreInner<F> {
     fn new(flash: F, range: Range<u32>) -> Self {
         let page_count = ((range.end - range.start) / F::ERASE_SIZE as u32) as usize;
-        let mut inner = Self {
+        let inner = Self {
             map: MapStorage::new(
                 flash,
                 MapConfig::new(range),
@@ -158,28 +158,33 @@ impl<F: AsyncMultiwriteNorFlash> StoreInner<F> {
             ),
             buffer: [0; BUFFER_SIZE],
         };
-        inner.ensure_initialized();
         inner
     }
 
     /// A blank partition has no valid cache; format it and write the counters.
-    fn ensure_initialized(&mut self) {
+    async fn ensure_initialized(&mut self) {
         let Self { map, buffer } = self;
         let initialized = matches!(
-            block_on(map.fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::SignCount)),
+            map.fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::SignCount).await,
             Ok(Some(FidoValue::SignCount(_)))
         );
         if initialized {
             return;
         }
-        let _ = block_on(map.erase_all());
-        let _ = block_on(map.store_item(&mut buffer[..], &FidoKey::SignCount, &FidoValue::SignCount(0)));
-        let _ = block_on(map.store_item(&mut buffer[..], &FidoKey::RandomCounter, &FidoValue::RandomCounter(0)));
+        let _ = map.erase_all().await;
+        let _ = map
+            .store_item(&mut buffer[..], &FidoKey::SignCount, &FidoValue::SignCount(0))
+            .await;
+        let _ = map
+            .store_item(&mut buffer[..], &FidoKey::RandomCounter, &FidoValue::RandomCounter(0))
+            .await;
     }
 
-    fn credential(&mut self, slot: u16) -> Result<Option<Arc<Credential>>, StoreError> {
+    async fn credential(&mut self, slot: u16) -> Result<Option<Arc<Credential>>, StoreError> {
         let Self { map, buffer } = self;
-        match block_on(map.fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::Credential(slot)))
+        match map
+            .fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::Credential(slot))
+            .await
             .map_err(map_err::<F>)?
         {
             Some(FidoValue::Credential(cred)) => Ok(Some(Arc::new(cred.into_credential()))),
@@ -190,8 +195,8 @@ impl<F: AsyncMultiwriteNorFlash> StoreInner<F> {
 
 /// Handle to the FIDO credential store.
 ///
-/// `Rc<RefCell<..>>` keeps the synchronous `CredentialStore` API usable from
-/// the single FIDO task; both the authenticator and key backend share it.
+/// `Rc<RefCell<..>>` lets the synchronous and async CTAP APIs share one store
+/// from the single FIDO task. Flash mutexes are acquired per operation.
 pub struct FidoStore<'a, F: AsyncMultiwriteNorFlash + 'a> {
     inner: Rc<RefCell<StoreInner<F>>>,
     _lifetime: core::marker::PhantomData<&'a ()>,
@@ -207,13 +212,23 @@ impl<'a, F: AsyncMultiwriteNorFlash + 'a> Clone for FidoStore<'a, F> {
 }
 
 impl<'a, F: AsyncMultiwriteNorFlash + 'a> FidoStore<'a, F> {
-    /// Create a store over an async flash view. The underlying mutex is locked
-    /// per operation, so no other task can observe a partial write.
+    /// Create a store over an async flash view.
     pub fn new(flash: F, range: Range<u32>) -> Self {
+        let store = Self::new_uninitialized(flash, range);
+        block_on(store.ensure_initialized());
+        store
+    }
+
+    pub(crate) fn new_uninitialized(flash: F, range: Range<u32>) -> Self {
         Self {
             inner: Rc::new(RefCell::new(StoreInner::new(flash, range))),
             _lifetime: core::marker::PhantomData,
         }
+    }
+
+    async fn ensure_initialized(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.ensure_initialized().await;
     }
 
     /// Consume one value of the boot-unique random counter.
@@ -221,30 +236,39 @@ impl<'a, F: AsyncMultiwriteNorFlash + 'a> FidoStore<'a, F> {
     /// The counter is persisted before it is returned, so an HMAC-derived
     /// credential id is never reused after a reboot.
     pub(crate) fn next_random_counter(&self) -> Result<u64, StoreError> {
+        block_on(self.next_random_counter_async())
+    }
+
+    pub(crate) async fn next_random_counter_async(&self) -> Result<u64, StoreError> {
         let mut inner = self.inner.borrow_mut();
         let StoreInner { map, buffer } = &mut *inner;
-        let current = match block_on(map.fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::RandomCounter))
+        let current = match map
+            .fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::RandomCounter)
+            .await
             .map_err(map_err::<F>)?
         {
             Some(FidoValue::RandomCounter(n)) => n,
             _ => 0,
         };
         let next = current.checked_add(1).ok_or(StoreError::CounterExhausted)?;
-        block_on(map.store_item(
+        map.store_item(
             &mut buffer[..],
             &FidoKey::RandomCounter,
             &FidoValue::RandomCounter(next),
-        ))
+        )
+        .await
         .map_err(map_err::<F>)?;
         Ok(next)
     }
-}
 
-impl<F: AsyncMultiwriteNorFlash> CredentialStore for FidoStore<'_, F> {
-    fn get(&self, id: &[u8]) -> Result<Option<Arc<Credential>>, StoreError> {
+    async fn credential_async(&self, slot: u16) -> Result<Option<Arc<Credential>>, StoreError> {
         let mut inner = self.inner.borrow_mut();
+        inner.credential(slot).await
+    }
+
+    async fn get_async(&self, id: &[u8]) -> Result<Option<Arc<Credential>>, StoreError> {
         for slot in 0..MAX_CREDENTIALS {
-            if let Some(cred) = inner.credential(slot)?
+            if let Some(cred) = self.credential_async(slot).await?
                 && cred.id.as_slice() == id
             {
                 return Ok(Some(cred));
@@ -253,12 +277,12 @@ impl<F: AsyncMultiwriteNorFlash> CredentialStore for FidoStore<'_, F> {
         Ok(None)
     }
 
-    fn list_rp(&self, rp_id: &str) -> Result<Vec<Arc<Credential>>, StoreError> {
+    async fn list_rp_async(&self, rp_id: &str) -> Result<Vec<Arc<Credential>>, StoreError> {
         let mut inner = self.inner.borrow_mut();
         let StoreInner { map, buffer } = &mut *inner;
-        let mut iter = block_on(map.fetch_all_items(&mut buffer[..])).map_err(map_err::<F>)?;
+        let mut iter = map.fetch_all_items(&mut buffer[..]).await.map_err(map_err::<F>)?;
         let mut found: Vec<Arc<Credential>> = Vec::new();
-        while let Some((_, value)) = block_on(iter.next::<FidoValue>(&mut buffer[..])).map_err(map_err::<F>)? {
+        while let Some((_, value)) = iter.next::<FidoValue>(&mut buffer[..]).await.map_err(map_err::<F>)? {
             let FidoValue::Credential(stored) = value else { continue };
             let cred = stored.into_credential();
             if cred.rp_id.as_str() != rp_id {
@@ -272,20 +296,22 @@ impl<F: AsyncMultiwriteNorFlash> CredentialStore for FidoStore<'_, F> {
         Ok(found)
     }
 
-    fn insert(&mut self, cred: Arc<Credential>) -> Result<(), StoreError> {
+    async fn insert_async(&self, cred: Arc<Credential>) -> Result<(), StoreError> {
         let mut inner = self.inner.borrow_mut();
         let mut free = None;
         for slot in 0..MAX_CREDENTIALS {
-            match inner.credential(slot)? {
+            match inner.credential(slot).await? {
                 Some(existing) if existing.id == cred.id => {
                     let StoreInner { map, buffer } = &mut *inner;
                     let stored = StoredCredential::from_credential(&cred)?;
-                    return block_on(map.store_item(
-                        &mut buffer[..],
-                        &FidoKey::Credential(slot),
-                        &FidoValue::Credential(stored),
-                    ))
-                    .map_err(map_err::<F>);
+                    return map
+                        .store_item(
+                            &mut buffer[..],
+                            &FidoKey::Credential(slot),
+                            &FidoValue::Credential(stored),
+                        )
+                        .await
+                        .map_err(map_err::<F>);
                 }
                 Some(_) => {}
                 None => {
@@ -298,52 +324,144 @@ impl<F: AsyncMultiwriteNorFlash> CredentialStore for FidoStore<'_, F> {
         let slot = free.ok_or(StoreError::Full)?;
         let StoreInner { map, buffer } = &mut *inner;
         let stored = StoredCredential::from_credential(&cred)?;
-        block_on(map.store_item(
+        map.store_item(
             &mut buffer[..],
             &FidoKey::Credential(slot),
             &FidoValue::Credential(stored),
-        ))
+        )
+        .await
         .map_err(map_err::<F>)
     }
 
-    fn remove(&mut self, id: &[u8]) -> Result<Option<Arc<Credential>>, StoreError> {
+    async fn remove_async(&self, id: &[u8]) -> Result<Option<Arc<Credential>>, StoreError> {
         let mut inner = self.inner.borrow_mut();
         for slot in 0..MAX_CREDENTIALS {
-            let Some(cred) = inner.credential(slot)? else { continue };
+            let Some(cred) = inner.credential(slot).await? else {
+                continue;
+            };
             if cred.id.as_slice() != id {
                 continue;
             }
             let StoreInner { map, buffer } = &mut *inner;
-            block_on(map.remove_item(&mut buffer[..], &FidoKey::Credential(slot))).map_err(map_err::<F>)?;
+            map.remove_item(&mut buffer[..], &FidoKey::Credential(slot))
+                .await
+                .map_err(map_err::<F>)?;
             return Ok(Some(cred));
         }
         Ok(None)
     }
 
-    fn clear(&mut self) -> Result<Vec<Arc<Credential>>, StoreError> {
+    async fn clear_async(&self) -> Result<Vec<Arc<Credential>>, StoreError> {
         let mut inner = self.inner.borrow_mut();
         let mut removed = Vec::new();
         for slot in 0..MAX_CREDENTIALS {
-            let Some(cred) = inner.credential(slot)? else { continue };
+            let Some(cred) = inner.credential(slot).await? else {
+                continue;
+            };
             let StoreInner { map, buffer } = &mut *inner;
-            block_on(map.remove_item(&mut buffer[..], &FidoKey::Credential(slot))).map_err(map_err::<F>)?;
+            map.remove_item(&mut buffer[..], &FidoKey::Credential(slot))
+                .await
+                .map_err(map_err::<F>)?;
             removed.push(cred);
         }
         Ok(removed)
     }
 
-    fn next_sign_count(&mut self) -> Result<u32, StoreError> {
+    async fn next_sign_count_async(&self) -> Result<u32, StoreError> {
         let mut inner = self.inner.borrow_mut();
         let StoreInner { map, buffer } = &mut *inner;
-        let current =
-            match block_on(map.fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::SignCount)).map_err(map_err::<F>)? {
-                Some(FidoValue::SignCount(n)) => n,
-                _ => 0,
-            };
+        let current = match map
+            .fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::SignCount)
+            .await
+            .map_err(map_err::<F>)?
+        {
+            Some(FidoValue::SignCount(n)) => n,
+            _ => 0,
+        };
         let next = current.checked_add(1).ok_or(StoreError::CounterExhausted)?;
-        block_on(map.store_item(&mut buffer[..], &FidoKey::SignCount, &FidoValue::SignCount(next)))
+        map.store_item(&mut buffer[..], &FidoKey::SignCount, &FidoValue::SignCount(next))
+            .await
             .map_err(map_err::<F>)?;
         Ok(next)
+    }
+}
+
+impl<F: AsyncMultiwriteNorFlash> CredentialStore for FidoStore<'_, F> {
+    fn get(&self, id: &[u8]) -> Result<Option<Arc<Credential>>, StoreError> {
+        block_on(self.get_async(id))
+    }
+
+    fn list_rp(&self, rp_id: &str) -> Result<Vec<Arc<Credential>>, StoreError> {
+        block_on(self.list_rp_async(rp_id))
+    }
+
+    fn insert(&mut self, cred: Arc<Credential>) -> Result<(), StoreError> {
+        block_on(self.insert_async(cred))
+    }
+
+    fn remove(&mut self, id: &[u8]) -> Result<Option<Arc<Credential>>, StoreError> {
+        block_on(self.remove_async(id))
+    }
+
+    fn clear(&mut self) -> Result<Vec<Arc<Credential>>, StoreError> {
+        block_on(self.clear_async())
+    }
+
+    fn next_sign_count(&mut self) -> Result<u32, StoreError> {
+        block_on(self.next_sign_count_async())
+    }
+}
+
+/// Adapter for `AsyncAuthenticator` without blocking inside a CTAP operation.
+pub struct AsyncFidoStore<'a, F: AsyncMultiwriteNorFlash + 'a> {
+    inner: FidoStore<'a, F>,
+}
+
+impl<'a, F: AsyncMultiwriteNorFlash + 'a> Clone for AsyncFidoStore<'a, F> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<'a, F: AsyncMultiwriteNorFlash + 'a> AsyncFidoStore<'a, F> {
+    pub(crate) fn new(inner: FidoStore<'a, F>) -> Self {
+        Self { inner }
+    }
+
+    pub(crate) async fn ensure_initialized(&self) {
+        self.inner.ensure_initialized().await;
+    }
+
+    pub(crate) async fn next_random_counter(&self) -> Result<u64, StoreError> {
+        self.inner.next_random_counter_async().await
+    }
+}
+
+impl<F: AsyncMultiwriteNorFlash> AsyncCredentialStore for AsyncFidoStore<'_, F> {
+    async fn get(&self, id: &[u8]) -> Result<Option<Arc<Credential>>, StoreError> {
+        self.inner.get_async(id).await
+    }
+
+    async fn list_rp(&self, rp_id: &str) -> Result<Vec<Arc<Credential>>, StoreError> {
+        self.inner.list_rp_async(rp_id).await
+    }
+
+    async fn insert(&mut self, cred: Arc<Credential>) -> Result<(), StoreError> {
+        self.inner.insert_async(cred).await
+    }
+
+    async fn remove(&mut self, id: &[u8]) -> Result<Option<Arc<Credential>>, StoreError> {
+        self.inner.remove_async(id).await
+    }
+
+    async fn clear(&mut self) -> Result<Vec<Arc<Credential>>, StoreError> {
+        self.inner.clear_async().await
+    }
+
+    async fn next_sign_count(&mut self) -> Result<u32, StoreError> {
+        self.inner.next_sign_count_async().await
     }
 }
 
