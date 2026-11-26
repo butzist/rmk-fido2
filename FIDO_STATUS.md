@@ -402,13 +402,13 @@ renderer draws FIDO failure, timeout, and cancellation text in red; host tests
 cover plane packing and red output. LUT and refresh timing remain unvalidated
 (TD-008).
 
-### TD-004 — CANCEL cannot interrupt CTAP processing after presence
+### TD-004 — CANCEL cannot interrupt CTAP processing after presence (accepted)
 
 CANCEL now interrupts the presence wait and answers `KeepaliveCancel` (ADR-020).
 `AsyncAuthenticator` can yield during store and HMAC work, but `FidoService`
 awaits the whole operation. Dropping that future at an arbitrary await could
 cancel a flash write mid-sequence, so cancellation needs explicit safe points.
-Track this before claiming full CTAPHID conformance.
+Do not claim full CTAPHID CANCEL conformance.
 
 ### TD-005 — `/tmp` scratch clones (resolved)
 
@@ -425,8 +425,8 @@ non-empty allow list; host tests cover both policies and fail-closed parsing.
 
 `flake.nix` writes a placeholder README into the vendored source root because
 `trouble-host` declares `readme = "../README.md"` and Cargo's vendored git
-source omits that file. Remove the stub if the upstream crate fixes its package
-metadata.
+source omits that file. The upstream `main` still declares the same path as of
+2026-11-26, so keep the stub until that metadata is fixed upstream.
 
 ### TD-008 — E-paper partial refresh is unvalidated
 
@@ -457,9 +457,10 @@ images and the archived per-board key.
 
 ## Status
 
-- FIDO2: implemented; `cargo check`, `cargo build --release`, and the
-  non-C6 compile guard check pass (2026-11-26). Seven host tests pass with
-  `InMemoryFlash` and a deterministic key source: registration, assertion,
+- FIDO2: implemented; `cargo check`, `cargo build --release`, the non-C6 compile
+  guard check, and the all-feature ESP32-C6 example build pass (2026-11-26).
+  Seven host tests pass with `InMemoryFlash` and a deterministic key source:
+  registration, assertion,
   signature verification, counter persistence, distinct IDs, presence gating,
   silent-auth gating, and JTAG debug-token parsing. CTAPHID state is isolated
   per BLE profile and reset on disconnect (ADR-039).
@@ -470,10 +471,13 @@ images and the archived per-board key.
   signed/encrypted pipeline is in
   `examples/use_rust/esp32c6_ble/firmware-provisioning.md`, with that example's
   `security/provision.sh` and `just security-*` recipes (ADR-035).
-- Build/package: `nix build .#firmware` passes and produces a RISC-V ELF.
+- Build/package: `nix build .#firmware` passes after the final code changes and
+  produces a RISC-V ELF. The `trouble-host` README stub remains upstream-blocked
+  (TD-007).
 - E-ink: driver, renderer, documentation, and opt-in example wiring are
   implemented. `cargo check` and `cargo build --release` pass with
-  `eink_weact_29`. Host unit tests cover both framebuffer planes and renderer
+  `eink_weact_29`; the combined `eink_weact_29,silent_auth,jtag_debug` example
+  build also passes. Host unit tests cover both framebuffer planes and renderer
   output (sleeping/status fields/battery bar/FIDO status, red FIDO alerts, and
   full-refresh request on connection change with `_ble`). No SPI driver is
   mocked.
@@ -493,17 +497,19 @@ images and the archived per-board key.
   has been performed, including the production provisioning checklist
   (TODO-033). The `jtag_debug` console builds for ESP32-C6 and its parser has
   host tests, but the token unlock and disable sequences are untested on hardware.
-- Publication: `main` was pushed to `butzist/rmk-fido2` through `a7a3363f2`.
-  Pushes are made over HTTPS with the `gh auth git-credential` helper because
-  the session token lacks the `workflow` scope required for `.github/workflows`.
+- Publication: the public remote is `butzist/rmk-fido2`. Pushes are made over
+  HTTPS with the `gh auth git-credential` helper because the session token lacks
+  the `workflow` scope required for `.github/workflows`.
 
 ## Current focus
 
-P2 hardware validation: WebAuthn registration/authentication, split
-coexistence, e-paper timing/image quality, eFuse read protection, JTAG state,
-token-gated JTAG unlock, and both production provisioning profiles. The signing
-and encryption pipeline is scripted but still needs hardware validation
-(TD-010).
+All tractable code-level debt is complete or explicitly accepted: TD-004 is an
+accepted CANCEL boundary, TD-007 is upstream-blocked, and TD-001/002/003/006/009
+are resolved. Remaining work is P2 hardware validation: WebAuthn
+registration/authentication, split coexistence, e-paper timing/image quality,
+eFuse read protection, JTAG state, token-gated JTAG unlock, and both production
+provisioning profiles. The signing and encryption pipeline is scripted but still
+needs hardware validation (TD-010).
 
 ## Next command
 
