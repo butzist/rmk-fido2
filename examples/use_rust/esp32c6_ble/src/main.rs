@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "jtag_debug")]
+mod jtag_console;
 mod keymap;
 #[macro_use]
 mod macros;
@@ -57,6 +59,9 @@ async fn main(_s: Spawner) {
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     let _trng_source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
+
+    #[cfg(feature = "jtag_debug")]
+    _s.spawn(jtag_console::run(peripherals.USB_DEVICE).unwrap());
 
     const BLE_CAPACITY: u8 = rmk::ble::calculate_esp_ble_capacity(0, rmk::ble::NUM_HOST_LINKS);
     let ble_config = esp_radio::ble::Config::default().with_max_connections(BLE_CAPACITY.into());

@@ -2,7 +2,9 @@
 
 This fork adds optional FIDO2/WebAuthn support to RMK firmware on the ESP32-C6.
 It is not part of upstream RMK. The implementation uses the standard FIDO GATT
-service over BLE and runs only on the master half of a split keyboard.
+service over BLE and runs only on the master half of a split keyboard. For the
+ordered production signing, encryption, and eFuse runbook, see
+[Firmware signing and flash encryption](../examples/use_rust/esp32c6_ble/firmware-provisioning.md).
 
 ## Scope
 
@@ -50,13 +52,36 @@ TECHDEBT, and status behind them.
 
 ```mermaid
 flowchart TD
-    A["Generate 32-byte key on host"] --> B["espefuse burn-key BLOCK_KEY0 with HMAC_UP"]
-    B --> C["Review confirmation and choose BURN"]
-    C --> D{"Read and write protection enabled?"}
-    D -- "No" --> E["Stop: do not deploy this key"]
-    D -- "Yes" --> F["Set matching Hmac KeyId in firmware"]
-    F --> G["Flash firmware"]
-    G --> H["Delete or archive the key file"]
+    A["Generate a unique 32-byte key on a secure host"] --> B["espefuse summary: confirm a free BLOCK_KEYn"]
+    B --> C["burn-key BLOCK_KEYn key.bin HMAC_UP"]
+    C --> D["Review output; verify purpose and read/write protection"]
+    D -- "Wrong or unprotected" --> X["Stop: do not deploy this key"]
+    D -- "OK" --> E["Set matching KeyId::Keyn in firmware"]
+    E --> F["Flash firmware and verify FIDO registration"]
+    F --> G["Archive key offline or delete it"]
+    G --> H{"Production board?"}
+    H -- "No" --> I["Development-only board"]
+    H -- "Yes, no field debug" --> J["Follow firmware-provisioning.md hard lockout stages"]
+    H -- "Yes, keep USB debug/update" --> L["Burn separate HMAC_DOWN_JTAG key; set SOFT_DIS_JTAG 1; keep USB/download fuses unset"]
+    L --> M["Follow runbook: dev mode, token test, Secure Boot, release mode"]
+    M --> N["Pre-encrypt each update with the board key; unlock JTAG only with the token"]
+    J --> K["Verify signed boot and final eFuse summary"]
+    N --> K
+```
+
+### Authenticated JTAG re-enable
+
+```mermaid
+flowchart TD
+    A["Build example with jtag_debug"] --> B["Open USB Serial/JTAG with espflash monitor or a terminal"]
+    B --> C["Send enable_jtag with 64 hex characters"]
+    C --> D{"Valid token and JTAG not hard-disabled?"}
+    D -- "No" --> X["Firmware rejects command"]
+    D -- "Yes" --> E["ROM HMAC/JTAG enable sequence using BLOCK_KEY3"]
+    E --> F["Firmware disables the HMAC block"]
+    F --> G["Check debugger; response does not prove JTAG is on"]
+    G --> H["Debug signed firmware with hardware breakpoints"]
+    H --> I["Send disable_jtag or reset"]
 ```
 
 ### BLE and CTAPHID transport
@@ -202,9 +227,10 @@ zeroized after use. Disclosing a snapshot of flash therefore cannot produce a
 signature.
 
 A debugger or malicious code running at the same privilege level can still
-observe a derived scalar while it is in use. Production boards should disable
-JTAG and use the chip's read-protection features. This is a residual risk, not
-something the firmware can eliminate while performing software P-256 signing.
+observe a derived scalar while it is in use. Production boards should follow the
+[debug interface lockout](#debug-interface-lockout) below. This is a residual
+risk, not something the firmware can eliminate while performing software P-256
+signing.
 
 ### Against BLE stack memory corruption
 
@@ -222,17 +248,227 @@ this is the main residual risk of the presence-only policy.
 
 ## Provisioning
 
-Generate and burn the key on the host before flashing firmware. `BLOCK_KEY0`
-corresponds to `KeyId::Key0`; change both together if another block is used.
+All key provisioning happens on a host before flashing firmware. Firmware never
+burns eFuses. The file generated below is the HMAC root key, not a P-256 private
+key; per-credential scalars are derived from it inside the chip.
+
+### Generate the root key
+
+Use a fresh 256-bit key for every board. Reusing a key across boards means a
+credential ID from one board can be recognized by another.
 
 ```sh
-head -c 32 /dev/urandom > hmac_key.bin
-espefuse --port /dev/ttyUSB0 --chip esp32c6 burn-key BLOCK_KEY0 hmac_key.bin HMAC_UP
+PORT=/dev/ttyUSB0
+KEY=fido_hmac_key.bin
+openssl rand -out "$KEY" 32
+chmod 600 "$KEY"
 ```
 
-Do not pass `--no-read-protect`. Burning eFuses is irreversible; review the
-`espefuse` confirmation output before typing `BURN`. Store `hmac_key.bin`
-offline or delete it after verification. Firmware only needs the key id.
+Generate the key on a trusted machine with a good entropy source. Do not add it
+to the repository, CI artifacts, or firmware images.
+
+### Check the target key block
+
+`BLOCK_KEY0` maps to `KeyId::Key0`, `BLOCK_KEY1` to `KeyId::Key1`, and so on.
+The example firmware uses `KeyId::Key0`; change `FidoService::new(...)` in the
+board source if you choose another block.
+
+```sh
+espefuse --port "$PORT" --chip esp32c6 summary --file efuse-before.json
+espefuse --port "$PORT" --chip esp32c6 summary KEY_PURPOSE_0 BLOCK_KEY0
+```
+
+Choose a block whose purpose is still `USER`, whose data is still zero, and
+whose read/write protection bits are unset. Stop if `KEY_PURPOSE_0` is already
+`HMAC_UP` with unknown key material, or if another purpose owns the block. Do
+not use `--force-write-always`.
+
+### Burn and verify
+
+```sh
+espefuse --port "$PORT" --chip esp32c6 burn-key BLOCK_KEY0 "$KEY" HMAC_UP
+espefuse --port "$PORT" --chip esp32c6 summary KEY_PURPOSE_0 BLOCK_KEY0
+```
+
+`espefuse` sets the purpose to `HMAC_UP`, write-protects the key and purpose,
+and read-protects the key block by default. Do not pass `--no-read-protect` or
+`--no-write-protect`. Verify that the summary shows `KEY_PURPOSE_0 = HMAC_UP`
+and that `BLOCK_KEY0` is read-protected (`??` instead of key bytes). Review the
+full confirmation output before typing `BURN`; the operation is irreversible.
+
+If `RD_DIS` is already write-protected, the tool cannot read-protect this key.
+Stop and reprovision with a fresh board; do not deploy a readable root key.
+
+After flashing, register a test credential. A `KeyPurposeMismatch` error means
+the firmware `KeyId` and burned block do not match.
+
+### Store or retire the key file
+
+Archive the key offline if you need to preserve existing credentials across a
+board reflash. Otherwise delete it after verification. A replacement key cannot
+restore credentials created with the old key.
+
+## Firmware signing and flash encryption
+
+The FIDO HMAC key does not require signed firmware. Unsigned development builds
+can use it as-is.
+
+For a production authenticator, enable Secure Boot V2 and flash encryption. They
+protect different things:
+
+- Secure Boot V2 prevents replacement firmware from using the eFuse HMAC key to
+  mint signatures.
+- Flash encryption prevents reading and tampering with the credential store.
+  It does not expose or protect the HMAC root key; that key is already inside a
+  read-protected eFuse block.
+
+Generate a separate Secure Boot signing key. Never reuse the FIDO HMAC key as a
+firmware signing key.
+
+```sh
+espsecure generate-signing-key --version 2 --scheme rsa3072 secure_boot_signing_key.pem
+espsecure digest-sbv2-public-key --keyfile secure_boot_signing_key.pem --output secure_boot_digest.bin
+espefuse --port "$PORT" --chip esp32c6 burn-key BLOCK_KEY1 secure_boot_digest.bin SECURE_BOOT_DIGEST0
+```
+
+Secure Boot digest blocks must remain readable by design; do not read-protect
+them. Burn the FIDO HMAC key and any flash encryption key before write-protecting
+`RD_DIS`, because that prevents any later read protection. See Espressif's
+[security feature workflows](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c6/security/security-features-enablement-workflows.html)
+for the full sequence.
+
+For flash encryption, use another free key block and a unique key per device:
+
+```sh
+espsecure generate-flash-encryption-key flash_encryption_key.bin
+espefuse --port "$PORT" --chip esp32c6 burn-key BLOCK_KEY2 flash_encryption_key.bin XTS_AES_128_KEY
+espefuse --port "$PORT" --chip esp32c6 burn-efuse SPI_BOOT_CRYPT_CNT 7
+```
+
+`SPI_BOOT_CRYPT_CNT 7` selects release mode. Use `1` only for a development
+board that you may still want to revert. Erase the flash before enabling
+encryption on a fresh board.
+
+`examples/use_rust/esp32c6_ble/security/provision.sh` and the example's
+`just security-*` recipes automate the host-side pipeline. They build a merged
+image, split it into bootloader, partition table, and app, secure-pad the app to
+64 KiB, sign both executable images with `espsecure sign-data --version 2`, and
+verify the signatures before flashing. The ordered procedure is in
+[Firmware signing and flash
+encryption](../examples/use_rust/esp32c6_ble/firmware-provisioning.md). The
+[external signing workflow](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c6/security/security-features-enablement-workflows.html#enable-secure-boot-v2-externally)
+explains why the partition table stays unsigned and why the digest must be
+burned before `SECURE_BOOT_EN`.
+
+### Keep USB updates available
+
+Secure Boot authenticates code, not the person holding the USB cable. Leaving
+USB Serial/JTAG and ROM download enabled lets anyone write flash, but only images
+signed with the eFuse digest will boot. Flash encryption keeps the boot image and
+credential store unreadable. If you need to authenticate the updater as a person,
+that requires an application-level signed update channel; the ROM download path
+has no such handshake.
+
+Do not burn `ENABLE_SECURITY_DOWNLOAD` or `DIS_DOWNLOAD_MODE` on an
+update-capable board, and do not burn `DIS_USB_SERIAL_JTAG` if USB is the update
+port. Secure Boot and flash encryption disable the ROM USB-OTG CDC/DFU stack;
+the separate USB Serial/JTAG controller is the port to keep. In flash-encryption
+release mode, serial updates need pre-encrypted images made with the per-device
+key, or an OTA path that writes encrypted data on the device. This repository has
+no OTA path yet.
+
+## Debug interface lockout
+
+JTAG cannot read the eFuse HMAC key directly, but it can observe derived P-256
+scalars in RAM and replace the firmware that uses the key. Choose one of the two
+production profiles below before write-protecting security configuration; eFuse
+bits are irreversible.
+
+### Hard lockout (no field debug)
+
+Use this profile when the board must never be debugged again. Burn these only
+after signed firmware has been verified:
+
+```sh
+espefuse --port "$PORT" --chip esp32c6 burn-efuse \
+    DIS_PAD_JTAG 1 \
+    DIS_USB_JTAG 1 \
+    SOFT_DIS_JTAG 1 \
+    DIS_DIRECT_BOOT 1 \
+    DIS_DOWNLOAD_ICACHE 1
+```
+
+`DIS_PAD_JTAG` permanently disables JTAG on the physical pins. `DIS_USB_JTAG`
+disables the USB-to-JTAG switch, while `DIS_USB_SERIAL_JTAG` disables the USB
+Serial/JTAG peripheral entirely; leave the latter unset until USB flashing and
+logging are no longer needed. `SOFT_DIS_JTAG` is ineffective once JTAG is hard
+disabled.
+
+With flash encryption enabled, also burn `DIS_DOWNLOAD_MANUAL_ENCRYPT`. At the
+very end, `ENABLE_SECURITY_DOWNLOAD` switches to the restricted ROM download
+mode and `DIS_DOWNLOAD_MODE` disables ROM download entirely. Do not burn those
+until no more eFuse programming or normal flashing is needed; this firmware has
+no OTA update path. Write-protect the security configuration only after
+reviewing the full `espefuse` output, since one write-protect bit can cover a
+group of eFuses.
+
+### Authenticated USB debug/update
+
+Use this profile when signed field updates and token-gated JTAG must remain
+possible. The FIDO `HMAC_UP` key cannot re-enable JTAG, and a Secure Boot digest
+is not secret, so burn a separate key for this purpose:
+
+```sh
+JTAG_KEY=jtag_hmac_key.bin
+openssl rand -out "$JTAG_KEY" 32
+chmod 600 "$JTAG_KEY"
+espefuse --port "$PORT" --chip esp32c6 burn-key BLOCK_KEY3 "$JTAG_KEY" HMAC_DOWN_JTAG
+python3 -c 'import hashlib, hmac; print(hmac.new(open("jtag_hmac_key.bin","rb").read(), bytes(32), hashlib.sha256).hexdigest())' > jtag_token.txt
+chmod 600 jtag_token.txt
+espefuse --port "$PORT" --chip esp32c6 burn-efuse SOFT_DIS_JTAG 1
+espefuse --port "$PORT" --chip esp32c6 summary KEY_PURPOSE_3 BLOCK_KEY3 SOFT_DIS_JTAG DIS_PAD_JTAG DIS_USB_JTAG DIS_USB_SERIAL_JTAG DIS_DOWNLOAD_MODE ENABLE_SECURITY_DOWNLOAD
+```
+
+`HMAC_DOWN_JTAG` makes the key usable only for JTAG re-enable. The token is
+`HMAC-SHA256(key, 32 zero bytes)`; possession of it grants JTAG access until the
+next reset or explicit disable, so treat it as a password. Keep `BLOCK_KEY3`
+read-protected and do not pass `--no-read-protect`.
+
+Do not burn `DIS_PAD_JTAG`, `DIS_USB_JTAG`, or `DIS_USB_SERIAL_JTAG` in this
+profile, and do not burn download-disable fuses (see
+[Keep USB updates available](#keep-usb-updates-available)). Do not use an IDF
+build option that burns a hard JTAG disable on first boot; verify after first
+boot that `DIS_PAD_JTAG` is still unset. Burn
+`DIS_DOWNLOAD_MANUAL_ENCRYPT` only when flash-encryption release mode is active
+and the per-device key is archived for pre-encrypting updates. Leave
+`SOFT_DIS_JTAG` at an odd value. It is a 3-bit counter: odd disables JTAG, even
+enables it. Because bits only go from 0 to 1, plan each re-disable step (1, 3,
+7) instead of trying to return to an earlier value.
+
+The example firmware implements this flow behind the `jtag_debug` Cargo feature.
+Build with `--features jtag_debug`, connect over USB Serial/JTAG, and open the
+port with `espflash monitor` (or any terminal that can send input). espflash has
+no token-unlock subcommand and does not expose the HMAC/JTAG token flow; the
+monitor forwards what you type to the firmware console. Send:
+
+```text
+enable_jtag <64 hex chars>
+```
+
+Use the token from `jtag_token.txt` without the trailing newline. The firmware
+accepts exactly 32 bytes of hex, rejects a hard-disabled JTAG, runs the ROM
+enable sequence with `BLOCK_KEY3`, and disables the HMAC block afterwards. It
+never echoes or logs the token. A successful ROM status does not prove JTAG is
+enabled; check the debugger. JTAG returns to soft-disabled after reset or when
+you send `disable_jtag`.
+
+When debugging signed firmware, use hardware breakpoints. OpenOCD software
+breakpoints patch flash and invalidate the app signature after reset; start
+OpenOCD with `-c 'set ESP_FLASH_SIZE 0'` if software breakpoints must be avoided.
+
+Finish with a per-board record: MAC address, signed image digests, and the
+`espefuse summary --format json --file efuse-after.json` output. The summary
+contains no raw key bytes for read-protected blocks.
 
 ## Build and flash
 
@@ -251,6 +487,10 @@ Nix users can build the same firmware from the repository root:
 nix build .#firmware --extra-experimental-features 'nix-command flakes'
 espflash flash --monitor result/firmware/rmk-esp32c6
 ```
+
+These are development flashing commands only. A production board must use the
+signed and encrypted image flow in
+[Firmware signing and flash encryption](#firmware-signing-and-flash-encryption).
 
 The firmware enables `fido2`, uses the flash sector `0x3e0000..0x3f0000` for
 credentials, and maps two keys in the example keymap to the FIDO presence combo.

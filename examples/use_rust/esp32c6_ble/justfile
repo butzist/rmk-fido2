@@ -1,0 +1,79 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+example := justfile_directory()
+script := example / "security/provision.sh"
+port := env_var_or_default("PORT", "/dev/ttyUSB0")
+board := env_var_or_default("BOARD", "prototype")
+features := env_var_or_default("FEATURES", "jtag_debug")
+keys_dir := env_var_or_default("KEYS_DIR", example / "keys" / board)
+images_dir := env_var_or_default("IMAGES_DIR", keys_dir / "images")
+
+_env := "PORT=" + quote(port) + " BOARD=" + quote(board) + " KEYS_DIR=" + quote(keys_dir) + " IMAGES_DIR=" + quote(images_dir)
+
+# List available recipes.
+default:
+    @just --list
+
+# Print the ordered provisioning runbook path.
+security-runbook:
+    @echo "See firmware-provisioning.md"
+
+# Print eFuse and security state for the selected board.
+security-check:
+    @{{_env}} bash {{quote(script)}} check
+
+# Generate per-board keys and the JTAG token.
+security-keys:
+    @{{_env}} bash {{quote(script)}} keys
+
+# Burn key blocks. Requires CONFIRM_EFUSE=1.
+security-burn-keys:
+    @{{_env}} bash {{quote(script)}} burn-keys
+
+# Build, split, secure-pad, sign, and verify images.
+security-images:
+    @{{_env}} FEATURES={{quote(features)}} bash {{quote(script)}} images
+
+# Flash plaintext signed images. Requires CONFIRM_FLASH=1.
+security-flash-signed:
+    @{{_env}} bash {{quote(script)}} flash-signed
+
+# Enable flash encryption development mode. Requires CONFIRM_EFUSE=1.
+security-dev-mode:
+    @{{_env}} bash {{quote(script)}} dev-mode
+
+# Soft-disable JTAG for the token-gated debug profile. Requires CONFIRM_EFUSE=1.
+security-jtag-lock:
+    @{{_env}} bash {{quote(script)}} jtag-lock
+
+# Permanently disable pad/USB JTAG. Requires CONFIRM_EFUSE=1.
+security-jtag-hard-lock:
+    @{{_env}} bash {{quote(script)}} jtag-hard-lock
+
+# Enable Secure Boot V2. Requires CONFIRM_EFUSE=1.
+security-secure-boot:
+    @{{_env}} bash {{quote(script)}} secure-boot
+
+# Revoke unused Secure Boot digest slots. Requires CONFIRM_EFUSE=1.
+security-revoke-unused-digests:
+    @{{_env}} bash {{quote(script)}} revoke-unused-digests
+
+# Switch flash encryption to release mode. Requires CONFIRM_EFUSE=1.
+security-release:
+    @{{_env}} bash {{quote(script)}} release
+
+# Disable ROM download encryption/decryption. Requires CONFIRM_EFUSE=1.
+security-no-manual-encrypt:
+    @{{_env}} bash {{quote(script)}} no-manual-encrypt
+
+# Pre-encrypt signed images for this board's flash key.
+security-encrypt:
+    @{{_env}} bash {{quote(script)}} encrypt
+
+# Flash pre-encrypted images. Requires CONFIRM_FLASH=1.
+security-flash-encrypted:
+    @{{_env}} bash {{quote(script)}} flash-encrypted
+
+# Build, sign, encrypt, and flash a release update. Requires CONFIRM_FLASH=1.
+security-update:
+    @{{_env}} FEATURES={{quote(features)}} bash {{quote(script)}} update

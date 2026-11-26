@@ -38,6 +38,33 @@ use esp_hal::hmac::{Hmac, KeyId};
 pub use presence::FIDO2_PRESENCE_USER_ID;
 pub use store::{FidoStore, MAX_CREDENTIALS};
 
+const DEBUG_TOKEN_LEN: usize = 32;
+const ENABLE_JTAG_PREFIX: &[u8] = b"enable_jtag ";
+
+/// Parse the `enable_jtag <64 hex chars>` command used by the authenticated USB
+/// debug profile.
+pub fn parse_debug_token(line: &[u8]) -> Option<[u8; DEBUG_TOKEN_LEN]> {
+    let hex = line.strip_prefix(ENABLE_JTAG_PREFIX)?;
+    if hex.len() != DEBUG_TOKEN_LEN * 2 {
+        return None;
+    }
+
+    let mut token = [0u8; DEBUG_TOKEN_LEN];
+    for (index, slot) in token.iter_mut().enumerate() {
+        *slot = (hex_nibble(hex[index * 2])? << 4) | hex_nibble(hex[index * 2 + 1])?;
+    }
+    Some(token)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(feature = "esp32c6_ble")]
 use self::backend::C6KeyDerivation;
 use self::backend::{FidoBackend, KeyDerivation};

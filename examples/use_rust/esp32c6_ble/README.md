@@ -1,5 +1,8 @@
 # esp32c6 BLE example
 
+This fork's optional FIDO2 provisioning runbook is in
+[firmware-provisioning.md](firmware-provisioning.md).
+
 To run this example, you should have latest Rust installed. The full instruction of installing esp Rust toolchain can be found [here](https://docs.esp-rs.org/book/installation/index.html).
 
 [`espflash`](https://github.com/esp-rs/espflash) should also be installed:

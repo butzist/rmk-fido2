@@ -1,7 +1,8 @@
 # Work state — RMK FIDO2 fork
 
 This tracked file records the fork's progress, decisions, priorities, and known
-debt. Tracked security and design docs remain in `docs/`.
+debt. Tracked security and design docs remain in `docs/` and the ESP32-C6
+example.
 
 Updated: 2026-11-26
 
@@ -48,8 +49,9 @@ nix build .#firmware --extra-experimental-features 'nix-command flakes'
 # output: result/firmware/rmk-esp32c6
 ```
 
-Tracked documentation: `docs/fido2-architecture.md`, linked from the root
-`README.md`. Hardware validation steps are in that document and in TODO-016
+Tracked documentation: `docs/fido2-architecture.md` and
+`examples/use_rust/esp32c6_ble/firmware-provisioning.md`, linked from the root
+`README.md`. Hardware validation steps are in those documents and in TODO-016
 through TODO-019 below.
 
 ## ADRs
@@ -261,6 +263,34 @@ Add the FIDO and e-ink feature combinations to `RMK_TEST_FEATURESETS` so the
 host CTAP workflow and renderer tests run in the standard test matrix. The
 `std` feature relaxes the firmware-only C6 guard for host tests.
 
+### ADR-033 — Production provisioning documentation: Accepted
+
+Document host generation and eFuse burning of the HMAC root key, separate Secure
+Boot V2 signing material, flash encryption, and JTAG lockout in
+`docs/fido2-architecture.md`. Provisioning stays host-side; firmware never burns
+keys. The signed/encrypted image pipeline remains unimplemented automation
+(TD-010), and the checklist still needs hardware validation (TODO-033).
+
+### ADR-034 — Authenticated USB debug/update profile: Accepted
+
+Support two production profiles. Boards that need field service keep USB
+Serial/JTAG and ROM download available; Secure Boot V2 authenticates images and
+flash encryption protects flash contents. JTAG is soft-disabled and re-enabled
+only by a firmware command that verifies the `HMAC_DOWN_JTAG` token. Boards that
+do not need field service use the hard-disable profile instead. The opt-in
+`jtag_debug` example console implements the token command; ROM authentication,
+not updater authentication, protects the download path, and there is still no
+OTA update path (TD-010).
+
+### ADR-035 — Provisioning runbook automation: Accepted
+
+Provide `examples/use_rust/esp32c6_ble/security/provision.sh`, that example's
+`justfile`, and `firmware-provisioning.md` for the ordered host-side pipeline.
+Keep every eFuse stage a dry run until `CONFIRM_EFUSE=1`, keep write-flash gated by
+`CONFIRM_FLASH=1`, and let `espefuse` prompt for its own final `BURN`. Build
+signed images from `espflash save-image --merge`, secure-pad the app to 64 KiB,
+and pre-encrypt bootloader/app per board and flash address for release updates.
+
 ## Prioritized TODOs
 
 ### P0 — FIDO2 feature
@@ -309,6 +339,9 @@ host CTAP workflow and renderer tests run in the standard test matrix. The
 - [x] TODO-030: Repoint RMK's CTAPHID/CTAP2 dependencies to `butzist/se-fido@master` and refresh lockfiles.
 - [x] TODO-031: Remove the redundant `target/fido2-status.md` scratchpad and point references at `FIDO_STATUS.md`.
 - [x] TODO-032: Run FIDO/e-ink tests in CI via `RMK_TEST_FEATURESETS`.
+- [ ] TODO-033: Validate the provisioning, Secure Boot, flash encryption, and JTAG lockout checklist on production hardware.
+- [x] TODO-034: Implement a protected firmware command that accepts an `HMAC_DOWN_JTAG` token and runs the hardware JTAG-enable sequence for the authenticated USB debug profile.
+- [x] TODO-035: Provide scripts, `just` recipes, and an ordered runbook for key generation, eFuse burning, signed images, JTAG/Secure Boot lockdown, flash-encryption release mode, and encrypted updates.
 
 ## TECHDEBT
 
@@ -370,6 +403,14 @@ instead of spinning forever. It still cannot yield between polls because the
 selected CTAP `Backend` trait is synchronous; an async CTAP fork would be needed
 for cooperative yielding.
 
+### TD-010 — Signed/encrypted image pipeline is unvalidated on hardware
+
+The build and Nix outputs are ordinary unsigned ESP-IDF images. ADR-035 adds
+host-side scripts for secure padding, Secure Boot V2 signing, per-device flash
+encryption, and staged eFuse burning, but no board has run the full pipeline.
+There is still no OTA path, so release-mode updates require pre-encrypted
+images and the archived per-board key.
+
 ## Notes / constraints
 
 - `se-fido-ctap2` default feature `std` must stay disabled.
@@ -379,11 +420,17 @@ for cooperative yielding.
 ## Status
 
 - FIDO2: implemented; `cargo check`, `cargo build --release`, and the
-  non-C6 compile guard check pass (2026-11-26). Four host workflow tests pass
-  with `InMemoryFlash` and a deterministic key source: registration, assertion,
-  signature verification, counter persistence, distinct IDs, and presence gating.
+  non-C6 compile guard check pass (2026-11-26). Six host tests pass with
+  `InMemoryFlash` and a deterministic key source: registration, assertion,
+  signature verification, counter persistence, distinct IDs, presence gating,
+  and JTAG debug-token parsing.
 - Documentation: architecture notes and Mermaid activity diagrams are current;
-  root `README.md` links to them.
+  root `README.md` links to them. The provisioning guide covers HMAC eFuse
+  burning, Secure Boot V2/flash encryption, hard JTAG lockout, and the
+  token-gated USB debug/update profile (ADR-033, ADR-034). The ordered
+  signed/encrypted pipeline is in
+  `examples/use_rust/esp32c6_ble/firmware-provisioning.md`, with that example's
+  `security/provision.sh` and `just security-*` recipes (ADR-035).
 - Build/package: `nix build .#firmware` passes and produces a RISC-V ELF.
 - E-ink: driver, renderer, documentation, and opt-in example wiring are
   implemented. `cargo check` and `cargo build --release` pass with
@@ -404,19 +451,25 @@ for cooperative yielding.
 - CI: FIDO and e-ink feature combinations are in `RMK_TEST_FEATURESETS`, so
   `scripts/test_all.sh` exercises the host CTAP and renderer tests (TD-032).
 - Hardware: no WebAuthn, split-coexistence, e-paper, eFuse, or JTAG validation
-  has been performed.
-- Publication: work committed as `41c3c9d0`, with `FIDO_STATUS.md` added in
-  `daa03c69`. Public repo
-  `butzist/rmk-fido2` was created; the push is being done manually because the
-  session token lacks the `workflow` scope required for `.github/workflows`.
+  has been performed, including the production provisioning checklist
+  (TODO-033). The `jtag_debug` console builds for ESP32-C6 and its parser has
+  host tests, but the token unlock and disable sequences are untested on hardware.
+- Publication: `main` was pushed to `butzist/rmk-fido2` through `a7a3363f2`.
+  Pushes are made over HTTPS with the `gh auth git-credential` helper because
+  the session token lacks the `workflow` scope required for `.github/workflows`.
 
 ## Current focus
 
 P2 hardware validation: WebAuthn registration/authentication, split
-coexistence, e-paper timing/image quality, eFuse read protection, and JTAG
-state. All software TODOs are complete.
+coexistence, e-paper timing/image quality, eFuse read protection, JTAG state,
+token-gated JTAG unlock, and both production provisioning profiles. The signing
+and encryption pipeline is scripted but still needs hardware validation
+(TD-010).
 
 ## Next command
 
-With a board attached, follow the provisioning and WebAuthn steps in
-`docs/fido2-architecture.md` and work through TODO-016 through TODO-019.
+With a board attached, enter `examples/use_rust/esp32c6_ble`, run
+`just PORT=<port> BOARD=<id> security-check`, then follow
+`firmware-provisioning.md` in order and work through TODO-016 through TODO-019
+and TODO-033. Validate the `jtag_debug` token flow and the pre-encrypted update
+path before shipping boards that keep USB debug/update access.

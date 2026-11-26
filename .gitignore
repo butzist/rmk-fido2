@@ -33,3 +33,7 @@ cyw43-firmware
 # rspress
 docs/dist
 docs/docs/v*
+
+# host-generated provisioning secrets and per-board records
+keys/
+efuse-after.json

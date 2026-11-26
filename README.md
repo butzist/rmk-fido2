@@ -33,7 +33,7 @@
 
 ## [User Documentation](https://rmk.rs/docs/user_guide/guide_overview) | [API Reference](https://docs.rs/rmk/latest/rmk/) | [FAQs](https://rmk.rs/docs/getting_started/faq) | [Changelog](https://github.com/rmk-rs/rmk/blob/main/rmk/CHANGELOG.md)
 
-This fork's optional ESP32-C6 FIDO2 support is documented in [FIDO2 architecture and security notes](docs/fido2-architecture.md).
+This fork's optional ESP32-C6 FIDO2 support is documented in [FIDO2 architecture and security notes](docs/fido2-architecture.md) and [firmware provisioning](examples/use_rust/esp32c6_ble/firmware-provisioning.md).
 
 ## Real-World Implementations
 

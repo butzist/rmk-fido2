@@ -287,3 +287,33 @@ fn presence_requires_two_distinct_configured_physical_keys() {
 
     presence::reset_for_test();
 }
+
+#[test]
+fn debug_token_parser_accepts_exactly_32_hex_bytes() {
+    let hex = b"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let mut line = b"enable_jtag ".to_vec();
+    line.extend_from_slice(hex);
+
+    assert_eq!(
+        parse_debug_token(&line),
+        Some([
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11,
+            0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        ])
+    );
+
+    let mut upper = b"enable_jtag ".to_vec();
+    upper.extend_from_slice(b"ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789");
+    assert!(parse_debug_token(&upper).is_some());
+}
+
+#[test]
+fn debug_token_parser_rejects_bad_length_and_format() {
+    assert_eq!(parse_debug_token(b"enable_jtag 00"), None);
+    assert_eq!(parse_debug_token(b"enable_jtag "), None);
+    assert_eq!(parse_debug_token(b"jtag "), None);
+
+    let mut invalid = b"enable_jtag ".to_vec();
+    invalid.extend_from_slice(b"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeg");
+    assert_eq!(parse_debug_token(&invalid), None);
+}

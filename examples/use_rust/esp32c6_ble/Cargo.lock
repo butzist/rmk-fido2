@@ -2682,6 +2682,7 @@ dependencies = [
  "const-gen",
  "embassy-executor",
  "embassy-sync 0.8.0",
+ "embedded-io-async 0.6.1",
  "embuild",
  "esp-alloc",
  "esp-backtrace",

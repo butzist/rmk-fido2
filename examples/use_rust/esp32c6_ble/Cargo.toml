@@ -18,6 +18,8 @@ bench = false
 # Opt-in: these pins are free on this example board, but another board may
 # need a different wiring skeleton.
 eink_weact_29 = ["rmk/eink_weact_29"]
+# Opt-in USB Serial/JTAG console for the authenticated debug/update profile.
+jtag_debug = []
 
 [dependencies]
 rmk = { path = "../../../rmk", default-features = false, features = [
@@ -30,6 +32,7 @@ rmk = { path = "../../../rmk", default-features = false, features = [
 
 embassy-executor = { version = "0.10" }
 embassy-sync = { version = "0.8" }
+embedded-io-async = { version = "0.6" }
 esp-alloc = { version = "0.11" }
 esp-backtrace = { version = "0.20", features = [
     "esp32c6",
