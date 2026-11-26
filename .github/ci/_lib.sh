@@ -74,6 +74,10 @@ RMK_TEST_FEATURESETS=(
     "dongle,vial,_ble,ext_adv,storage,custom_message"
     "dongle,_ble,storage,custom_message"
     "dongle,vial,_ble,storage,custom_message"
+    "fido2,std"
+    "eink_weact_29,std"
+    "eink_weact_29,_ble,std"
+    "eink_weact_29,_ble,fido2,std"
 )
 
 # Examples auto-discovery skiplist. Reasons:
