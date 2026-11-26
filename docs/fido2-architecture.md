@@ -10,8 +10,10 @@ service over BLE and runs only on the master half of a split keyboard.
   features.
 - Transport: BLE GATT service `0xFFFD` with Control Point `0xF1D0`, Status
   `0xF1DA`, and Protocol Version `0xF1DB`.
-- CTAP2 core: [`se-fido-ctap2`](https://github.com/pathscale/se-fido), pinned in
-  `rmk/Cargo.toml`. CTAPHID framing uses `se-fido-ctaphid`.
+- CTAP2 core: `se-fido-ctap2` from our
+  [`butzist/se-fido` fork](https://github.com/butzist/se-fido) `master` branch,
+  declared in `rmk/Cargo.toml`. CTAPHID framing uses `se-fido-ctaphid` from the
+  same fork.
 - User presence: two keys assigned to `Action::User(31)`. A simultaneous press
   satisfies presence. There is no PIN or built-in user verification in this
   release, so authenticators do not claim `uv`.
@@ -41,8 +43,8 @@ A global signature counter is persisted before each assertion.
 ## Workflows
 
 These activity diagrams describe the current implementation. Update them in the
-same change that modifies a workflow; the gitignored `target/fido2-status.md`
-scratchpad tracks the ADRs, TODOs, TECHDEBT, and status behind them.
+same change that modifies a workflow; `FIDO_STATUS.md` tracks the ADRs, TODOs,
+TECHDEBT, and status behind them.
 
 ### Host provisioning
 
@@ -107,13 +109,13 @@ flowchart TD
 flowchart TD
     A["CTAPHID Process action"] --> B["Copy payload into CTAP request Bytes"]
     B --> C{"Command byte requires presence?"}
-    C -- "No" --> N["Build SharedFlash, FidoStore, C6Backend, Authenticator"]
-    C -- "Yes" --> D["Clear stale presence event"]
+    C -- "No" --> N["Publish FIDO WORKING; build store and authenticator"]
+    C -- "Yes" --> D["Publish FIDO PRESENCE; clear stale presence event"]
     D --> E["Start 30s deadline and 1s KEEPALIVE timer"]
     E --> F{"Presence event received?"}
     F -- "Yes" --> N
     F -- "No" --> G{"Deadline reached?"}
-    G -- "Yes" --> H["Send CTAP UserActionTimeout"]
+    G -- "Yes" --> H["Publish FIDO TIMEOUT; send CTAP UserActionTimeout"]
     G -- "No" --> I{"KEEPALIVE due?"}
     I -- "Yes" --> J["Send KEEPALIVE UP_NEEDED"]
     I -- "No" --> K["Wait up to 100ms"]
@@ -121,7 +123,8 @@ flowchart TD
     K --> F
     H --> Q["Enqueue CTAPHID error reply"]
     N --> O["Authenticator::process"]
-    O --> P["Fragment response with ctaphid.response"]
+    O --> R["Publish FIDO OK or FIDO FAILED"]
+    R --> P["Fragment response with ctaphid.response"]
     P --> Q
 ```
 
@@ -278,8 +281,21 @@ may conflict with a real board, so change them in `main.rs` as needed:
 
 `Weact29Eink` implements RMK's `DisplayDriver` over an async `SpiBus<u8>` and
 keeps a binary framebuffer. `Weact29Renderer` shows layer, WPM, battery
-level/charging state, and the active USB/BLE link. The red plane is currently
-kept blank because the renderer uses `BinaryColor`.
+level/charging state, the active USB/BLE link, and FIDO2 status. The red plane
+is currently kept blank because the renderer uses `BinaryColor`.
+
+```mermaid
+flowchart LR
+    A["FidoService"] --> B["FidoStatusEvent"]
+    B --> C["DisplayProcessor"]
+    C --> D["RenderContext.fido_status"]
+    D --> E["Weact29Renderer"]
+    E --> F["E-paper panel"]
+```
+
+The renderer shows `IDLE`, `PRESENCE`, `WORKING`, `OK`, `FAILED`, `TIMEOUT`, or
+`CANCELLED`. Completed statuses stay visible until the next FIDO2 event or BLE
+disconnect.
 
 `DisplayProcessor` coalesces events with a one-second minimum render interval.
 The renderer requests a full refresh when the connection signature changes; the

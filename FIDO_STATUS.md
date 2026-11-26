@@ -1,8 +1,7 @@
 # Work state — RMK FIDO2 fork
 
-This file is a tracked snapshot of the working scratchpad at
-`target/fido2-status.md`. It is included for context in the published fork;
-tracked security and design docs remain in `docs/`.
+This tracked file records the fork's progress, decisions, priorities, and known
+debt. Tracked security and design docs remain in `docs/`.
 
 Updated: 2026-11-26
 
@@ -21,7 +20,8 @@ unit of work:
 5. Keep the "Status" summary current: build/compile state, documentation state,
    and which hardware validation is still pending.
 6. Update "Current focus" and "Next command" at the bottom.
-7. Keep this file inside `target/`; it must remain gitignored.
+7. Keep this file at the repository root; do not recreate a duplicate
+   work-state file under `target/`.
 
 ## Build and test
 
@@ -61,9 +61,10 @@ and display abstractions match the target better than ZMK.
 
 ### ADR-002 — CTAP2 core: Accepted
 
-Use `se-fido-ctap2` 0.2.0 from `pathscale/se-fido`, pinned at git rev
-`10d60fe44183022984cef958f915343bb2b27fce`. Do not implement CTAP2 from
-scratch. Add `se-fido-ctaphid` for CTAPHID 64-byte packet framing.
+Use `se-fido-ctap2` 0.2.0 and `se-fido-ctaphid` from our `butzist/se-fido` fork's
+`master` branch, based on `pathscale/se-fido@10d60fe` plus the additive async API
+and Linux check fix. Do not implement CTAP2 from scratch. Keep the upstream PRs
+available for later integration.
 
 ### ADR-003 — Root key: Accepted
 
@@ -196,6 +197,70 @@ SCK=GPIO10, MOSI=GPIO11, CS=GPIO12, DC=GPIO13, RST=GPIO14, BUSY=GPIO15. Do not
 enable it in the default firmware because those pins can conflict with real
 board wiring.
 
+### ADR-024 — E-ink renderer testing: Accepted
+
+Test `Weact29Renderer` through the existing generic `DisplayRenderer`/
+`DrawTarget` boundary with an in-memory 128x296 binary target. Do not mock the
+SPI bus for renderer tests; panel command timing stays hardware validation.
+
+### ADR-025 — Host FIDO test seam: Accepted
+
+Put eFuse HMAC calls behind `KeyDerivation` and keep CTAP request handling in
+`process_ctap_request`, generic over the key source. Firmware uses
+`C6KeyDerivation`; host tests use deterministic key material and
+`InMemoryFlash`. The `std` test feature relaxes the C6 compile guard; firmware
+builds stay C6-only.
+
+### ADR-026 — E-ink FIDO status: Accepted
+
+Publish `FidoStatusEvent` from `FidoService` through RMK's existing event bus.
+`DisplayProcessor` copies it into `RenderContext.fido_status`, and
+`Weact29Renderer` draws the last status with the existing `DisplayRenderer`/
+`DrawTarget` boundary. Completed statuses stay latched until the next FIDO event
+or BLE disconnect.
+
+### ADR-027 — Bounded HMAC polling: Accepted
+
+Limit esp-hal HMAC busy polling to a fixed attempt count and fail the CTAP
+request if the peripheral never becomes ready. The CTAP `Backend` trait is
+synchronous, so this loop cannot yield to the executor; cooperative yielding
+would require an async CTAP fork.
+
+### ADR-028 — Async CTAP API prototype: Accepted
+
+Prototype additive `AsyncBackend`, `AsyncCredentialStore`, `AsyncUserPresence`,
+and `AsyncAuthenticator::process` in `butzist/se-fido` on branch
+`async-ctap-api`. Keep the synchronous API unchanged and provide blanket
+adapters for existing synchronous implementations. This branch is for a future
+upstream PR; RMK firmware still uses the synchronous API until the prototype is
+reassessed.
+
+### ADR-029 — Upstream Linux check fix: Accepted
+
+Fix the pre-existing `transport-mac` Linux build break on
+`butzist/se-fido@fix-transport-mac-linux-check` and open
+`pathscale/se-fido#2`. Gate macOS-only modules/dependencies, keep dry-run
+options cross-platform, and merge both topic branches into the fork's `master`
+without deleting them.
+
+### ADR-030 — FIDO dependency source: Accepted
+
+Point `rmk`'s `ctaphid` and `ctap2` git dependencies at `butzist/se-fido`
+`master`. Lockfiles currently resolve that branch to merge commit `544a975`.
+Switch back to `pathscale/se-fido` once the upstream PRs land.
+
+### ADR-031 — Single tracked work-state file: Accepted
+
+Use `FIDO_STATUS.md` as the only work-state file. The ignored
+`target/fido2-status.md` scratchpad duplicated the tracked file and offered no
+benefit, so remove it and update references to the tracked file.
+
+### ADR-032 — CI coverage for FIDO/e-ink tests: Accepted
+
+Add the FIDO and e-ink feature combinations to `RMK_TEST_FEATURESETS` so the
+host CTAP workflow and renderer tests run in the standard test matrix. The
+`std` feature relaxes the firmware-only C6 guard for host tests.
+
 ## Prioritized TODOs
 
 ### P0 — FIDO2 feature
@@ -234,6 +299,16 @@ board wiring.
 - [x] TODO-020: Run `cargo build --release` for the C6 target.
 - [x] TODO-021: Verify `fido2` fails to compile when `esp32c6_ble` is absent (`check-guard-6.txt`).
 - [x] TODO-022: Audit and synchronize the Mermaid diagrams in `docs/fido2-architecture.md` (FIDO2 workflows plus e-ink refresh) with the current implementation. Repeat after every later workflow change.
+- [x] TODO-023: Add host-side `Weact29Renderer` tests using an in-memory `DrawTarget`; no SPI or panel driver is involved.
+- [x] TODO-024: Add host FIDO workflow tests with a test key source and `InMemoryFlash`; cover registration, assertion, signature verification, counter persistence, duplicate IDs, and presence gating.
+- [x] TODO-025: Audit async use in the new FIDO/e-ink code; keep real waits async and remove the needless async key-presence hook.
+- [x] TODO-026: Publish FIDO status events and render the last status on the opt-in e-paper display, with host renderer coverage.
+- [x] TODO-027: Bound HMAC busy polling so a wedged peripheral fails instead of spinning forever.
+- [x] TODO-028: Prototype additive async CTAP traits and `AsyncAuthenticator` on a fork branch for a possible upstream PR.
+- [x] TODO-029: Fix `transport-mac` Linux workspace checks, open upstream PR #2, and merge both topic branches into the fork's `master`.
+- [x] TODO-030: Repoint RMK's CTAPHID/CTAP2 dependencies to `butzist/se-fido@master` and refresh lockfiles.
+- [x] TODO-031: Remove the redundant `target/fido2-status.md` scratchpad and point references at `FIDO_STATUS.md`.
+- [x] TODO-032: Run FIDO/e-ink tests in CI via `RMK_TEST_FEATURESETS`.
 
 ## TECHDEBT
 
@@ -287,6 +362,14 @@ forces a full refresh after eight partials. No panel LUT tuning, timing
 measurement, or ghosting assessment has been done on hardware. Treat the
 partial path as provisional until TODO-018 passes.
 
+### TD-009 — HMAC busy polling is synchronous
+
+`C6KeyDerivation` polls esp-hal HMAC busy results inside the synchronous CTAP
+backend. The loop is bounded to 1024 attempts and returns `BackendError::Failed`
+instead of spinning forever. It still cannot yield between polls because the
+selected CTAP `Backend` trait is synchronous; an async CTAP fork would be needed
+for cooperative yielding.
+
 ## Notes / constraints
 
 - `se-fido-ctap2` default feature `std` must stay disabled.
@@ -296,16 +379,34 @@ partial path as provisional until TODO-018 passes.
 ## Status
 
 - FIDO2: implemented; `cargo check`, `cargo build --release`, and the
-  non-C6 compile guard check pass (2026-11-26).
+  non-C6 compile guard check pass (2026-11-26). Four host workflow tests pass
+  with `InMemoryFlash` and a deterministic key source: registration, assertion,
+  signature verification, counter persistence, distinct IDs, and presence gating.
 - Documentation: architecture notes and Mermaid activity diagrams are current;
   root `README.md` links to them.
 - Build/package: `nix build .#firmware` passes and produces a RISC-V ELF.
 - E-ink: driver, renderer, documentation, and opt-in example wiring are
   implemented. `cargo check` and `cargo build --release` pass with
-  `eink_weact_29`; the framebuffer bit-packing unit test passes.
+  `eink_weact_29`. Host unit tests cover framebuffer bit packing and renderer
+  output (sleeping/status fields/battery bar/FIDO status; full-refresh request
+  on connection change with `_ble`). No SPI driver is mocked.
+- Async audit: FIDO GATT/channel/timer waits and e-paper SPI/timer waits are
+  genuinely async. Presence key tracking is synchronous. The CTAP store's
+  `block_on` calls stay inside per-operation flash access and never hold the
+  flash mutex across `Authenticator::process`. HMAC busy polling remains
+  synchronous but is bounded to 1024 attempts (TD-009). An additive async CTAP
+  API is prototyped on `butzist/se-fido@async-ctap-api` and merged into the
+  fork's `master` (TD-028); firmware has not switched to it. The separate
+  `transport-mac` fix is upstream PR `pathscale/se-fido#2` (TD-029).
+- Dependency: `ctaphid` and `ctap2` now come from `butzist/se-fido@master`,
+  resolved to `544a975` in `rmk/Cargo.lock` and the ESP32-C6 example lockfile
+  (TD-030).
+- CI: FIDO and e-ink feature combinations are in `RMK_TEST_FEATURESETS`, so
+  `scripts/test_all.sh` exercises the host CTAP and renderer tests (TD-032).
 - Hardware: no WebAuthn, split-coexistence, e-paper, eFuse, or JTAG validation
   has been performed.
-- Publication: work committed as `41c3c9d0`. Public repo
+- Publication: work committed as `41c3c9d0`, with `FIDO_STATUS.md` added in
+  `daa03c69`. Public repo
   `butzist/rmk-fido2` was created; the push is being done manually because the
   session token lacks the `workflow` scope required for `.github/workflows`.
 
