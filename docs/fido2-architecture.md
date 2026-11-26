@@ -133,8 +133,10 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["CTAPHID Process action"] --> B["Copy payload into CTAP request Bytes"]
-    B --> C{"Command byte requires presence?"}
-    C -- "No" --> N["Publish FIDO WORKING; build store and authenticator"]
+    B --> S{"silent_auth enabled, GET_ASSERTION, up=false, allowList present?"}
+    S -- "Yes" --> N["Publish FIDO WORKING; build store and authenticator"]
+    S -- "No" --> C{"Command byte requires presence?"}
+    C -- "No" --> N
     C -- "Yes" --> D["Publish FIDO PRESENCE; clear stale presence event"]
     D --> E["Start 30s deadline and 1s KEEPALIVE timer"]
     E --> F{"Presence event received?"}
@@ -241,10 +243,13 @@ bug in the BLE stack should therefore not directly expose the HMAC key or flash
 credential store.
 
 A compromised BLE stack can still deliver attacker-controlled FIDO requests.
-User presence is required for registration and assertion, so a host cannot mint
-a signature without the two-key combo. Because `clientPin` is not implemented,
-an attacker with physical access to the keys can still authorize a request;
-this is the main residual risk of the presence-only policy.
+By default, user presence is required for registration and assertion, so a host
+cannot mint a signature without the two-key combo. Building with `silent_auth`
+allows `up=false` assertions that name a credential in the request's allow list;
+this lets a host mint those assertions without a new key press. Because
+`clientPin` is not implemented, an attacker with physical access to the keys can
+still authorize a request; that is the residual risk of the presence-only
+policy.
 
 ## Provisioning
 
@@ -546,10 +551,11 @@ still need hardware validation.
 
 ## Known limitations
 
-- Presence is requested for the command byte before CTAP options are parsed.
-  `MAKE_CREDENTIAL`, `GET_ASSERTION`, `RESET`, and `SELECTION` always require the
-  dedicated two-key combo, including requests that set `up=false`. There is no
-  option-based opt-out from that combo (ADR-019).
+- Presence is normally requested from the command byte before CTAP options are
+  parsed. `MAKE_CREDENTIAL`, `RESET`, and `SELECTION` always require the
+  dedicated two-key combo. `GET_ASSERTION` also requires it unless the firmware
+  is built with `silent_auth` and the request sets `up=false` with a non-empty
+  allow list (ADR-036).
 - CTAPHID CANCEL maps to `ctaphid.abort(cid)` and does not interrupt an
   in-progress CTAP operation. KEEPALIVE is sent while waiting for user presence.
 - Only one concurrent CTAPHID session is supported; the channel state is shared

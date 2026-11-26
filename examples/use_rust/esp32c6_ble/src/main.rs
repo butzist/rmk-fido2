@@ -115,7 +115,13 @@ async fn main(_s: Spawner) {
 
     let mut ble_transport = BleTransport::new(controller, central_addr, rmk_config).with_host_service(&host_service);
     let mut wpm_processor = WpmProcessor::new();
-    let mut fido = FidoService::new(flash, FIDO_FLASH_RANGE, hmac, KeyId::Key0);
+    let mut fido = FidoService::new(
+        flash,
+        FIDO_FLASH_RANGE,
+        hmac,
+        KeyId::Key0,
+        cfg!(feature = "silent_auth"),
+    );
 
     #[cfg(feature = "eink_weact_29")]
     {

@@ -20,6 +20,8 @@ bench = false
 eink_weact_29 = ["rmk/eink_weact_29"]
 # Opt-in USB Serial/JTAG console for the authenticated debug/update profile.
 jtag_debug = []
+# Opt-in: allow CTAP `up=false` assertions that name a credential in allowList.
+silent_auth = []
 
 [dependencies]
 rmk = { path = "../../../rmk", default-features = false, features = [

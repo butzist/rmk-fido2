@@ -250,11 +250,7 @@ fn presence_gating_only_applies_to_interactive_commands() {
         command::RESET,
         command::SELECTION,
     ] {
-        assert!(needs_presence(&Bytes::copy_from_slice(&[command, 0xa0])));
-        // A CTAP `up=false` option must not bypass the dedicated two-key combo.
-        assert!(needs_presence(&Bytes::copy_from_slice(&[
-            command, 0xa1, 0x62, b'u', b'p', 0xf4,
-        ])));
+        assert!(needs_presence(&Bytes::copy_from_slice(&[command, 0xa0]), false));
     }
     for command in [
         command::GET_INFO,
@@ -262,9 +258,59 @@ fn presence_gating_only_applies_to_interactive_commands() {
         command::CLIENT_PIN,
         0xff,
     ] {
-        assert!(!needs_presence(&Bytes::copy_from_slice(&[command, 0xa0])));
+        assert!(!needs_presence(&Bytes::copy_from_slice(&[command, 0xa0]), false));
     }
-    assert!(!needs_presence(&Bytes::empty()));
+    assert!(!needs_presence(&Bytes::empty(), false));
+}
+
+#[test]
+fn silent_auth_requires_opt_in_and_allow_list() {
+    // GET_ASSERTION with `up=false` and a non-empty allowList.
+    let silent = Bytes::copy_from_slice(&[
+        command::GET_ASSERTION,
+        0xa2,
+        0x03,
+        0x81,
+        0xa1,
+        0x62,
+        b'i',
+        b'd',
+        0x41,
+        0x01,
+        0x05,
+        0xa1,
+        0x62,
+        b'u',
+        b'p',
+        0xf4,
+    ]);
+    assert!(needs_presence(&silent, false));
+    assert!(!needs_presence(&silent, true));
+
+    let no_allow_list = Bytes::copy_from_slice(&[command::GET_ASSERTION, 0xa1, 0x05, 0xa1, 0x62, b'u', b'p', 0xf4]);
+    assert!(needs_presence(&no_allow_list, true));
+
+    let malformed = Bytes::copy_from_slice(&[
+        command::GET_ASSERTION,
+        0xa2,
+        0x03,
+        0x81,
+        0xa1,
+        0x62,
+        b'i',
+        b'd',
+        0x41,
+        0x01,
+        0x05,
+        0xa1,
+        0x62,
+        b'u',
+        b'p',
+    ]);
+    assert!(needs_presence(&malformed, true));
+
+    let make_credential = Bytes::copy_from_slice(&[command::MAKE_CREDENTIAL, 0xa1, 0x62, b'u', b'p', 0xf4]);
+    assert!(needs_presence(&make_credential, true));
 }
 
 #[test]

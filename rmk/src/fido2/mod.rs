@@ -102,17 +102,38 @@ impl UserPresence for ReadyPresence {
     }
 }
 
-fn needs_presence(request: &Bytes) -> bool {
+fn is_silent_get_assertion(request: &Bytes) -> bool {
+    let Some(payload) = request.slice(1..request.len()) else {
+        return false;
+    };
+    let Ok(value) = ctap2::cbor::decode(&payload) else {
+        return false;
+    };
+    let Some(options) = value.get(0x05) else {
+        return false;
+    };
+    if !matches!(options.get_text("up").and_then(|v| v.as_bool().ok()), Some(false)) {
+        return false;
+    }
+    // Match se-fido's silent-authentication policy: without an allow list the
+    // authenticator would reject the request instead of asking for presence.
+    matches!(value.get(0x03).and_then(|v| v.as_array().ok()), Some(ids) if !ids.is_empty())
+}
+
+fn needs_presence(request: &Bytes, allow_silent_auth: bool) -> bool {
     let Some(&command) = request.first() else {
         return false;
     };
-    matches!(
+    if !matches!(
         command,
         ctap2::command::MAKE_CREDENTIAL
             | ctap2::command::GET_ASSERTION
             | ctap2::command::RESET
             | ctap2::command::SELECTION
-    )
+    ) {
+        return false;
+    }
+    !(allow_silent_auth && command == ctap2::command::GET_ASSERTION && is_silent_get_assertion(request))
 }
 
 fn authenticator_config() -> AuthenticatorConfig {
@@ -162,6 +183,7 @@ where
     flash_range: Range<u32>,
     hmac: Hmac<'hw>,
     key_id: KeyId,
+    allow_silent_auth: bool,
 }
 
 #[cfg(feature = "esp32c6_ble")]
@@ -169,12 +191,22 @@ impl<'flash, 'hw, F> FidoService<'flash, 'hw, F>
 where
     F: MultiwriteNorFlash,
 {
-    pub fn new(flash: &'flash FlashMutex<F>, flash_range: Range<u32>, hmac: Hmac<'hw>, key_id: KeyId) -> Self {
+    /// `allow_silent_auth` opts into CTAP `up=false` assertions that name a
+    /// credential in the request's allow list. Other interactive commands
+    /// always require the two-key combo.
+    pub fn new(
+        flash: &'flash FlashMutex<F>,
+        flash_range: Range<u32>,
+        hmac: Hmac<'hw>,
+        key_id: KeyId,
+        allow_silent_auth: bool,
+    ) -> Self {
         Self {
             flash,
             flash_range,
             hmac,
             key_id,
+            allow_silent_auth,
         }
     }
 }
@@ -204,7 +236,7 @@ where
                 }
                 ctaphid::Action::Process { cid, cmd, payload } => {
                     let request = Bytes::copy_from_slice(&payload);
-                    let presence_gated = needs_presence(&request);
+                    let presence_gated = needs_presence(&request, self.allow_silent_auth);
                     publish_event(FidoStatusEvent(if presence_gated {
                         FidoStatus::WaitingForPresence
                     } else {

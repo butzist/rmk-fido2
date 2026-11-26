@@ -168,8 +168,8 @@ rejects raw 64-byte signatures, so no custom DER encoder is needed.
 Gate on the CTAP command byte before `Authenticator::process`, so
 `MAKE_CREDENTIAL`, `GET_ASSERTION`, `RESET`, and `SELECTION` always require the
 two-key combo. This is stricter than CTAP option handling: even `up=false`
-assertions require presence. Revisit only with hardware/browser evidence that
-silent assertions are needed.
+assertions require presence by default. ADR-036 adds an explicit build-time
+opt-in for silent `GET_ASSERTION`.
 
 ### ADR-020 — CANCEL semantics: Accepted
 
@@ -291,6 +291,16 @@ Keep every eFuse stage a dry run until `CONFIRM_EFUSE=1`, keep write-flash gated
 signed images from `espflash save-image --merge`, secure-pad the app to 64 KiB,
 and pre-encrypt bootloader/app per board and flash address for release updates.
 
+### ADR-036 — Opt-in silent assertions: Accepted
+
+Allow CTAP `up=false` assertions only when the firmware is built with the
+example's `silent_auth` feature. The gate accepts a request only when it is
+`GET_ASSERTION`, the options map sets `up=false`, and a non-empty allow list is
+present; all other interactive commands still require the two-key combo. Do not
+derive this decision from transient device status. The allow-list and CBOR checks
+fail closed, and `se-fido` independently rejects silent requests without an
+allow list.
+
 ## Prioritized TODOs
 
 ### P0 — FIDO2 feature
@@ -342,6 +352,7 @@ and pre-encrypt bootloader/app per board and flash address for release updates.
 - [ ] TODO-033: Validate the provisioning, Secure Boot, flash encryption, and JTAG lockout checklist on production hardware.
 - [x] TODO-034: Implement a protected firmware command that accepts an `HMAC_DOWN_JTAG` token and runs the hardware JTAG-enable sequence for the authenticated USB debug profile.
 - [x] TODO-035: Provide scripts, `just` recipes, and an ordered runbook for key generation, eFuse burning, signed images, JTAG/Secure Boot lockdown, flash-encryption release mode, and encrypted updates.
+- [x] TODO-036: Support CTAP `up=false` assertions behind the example's `silent_auth` feature, with allow-list and CBOR checks covered by host tests.
 
 ## TECHDEBT
 
@@ -375,11 +386,11 @@ still finishes. Track before claiming full CTAPHID conformance.
 `/tmp/opencode/se-fido` and `/tmp/opencode/esp-hal` were reference clones used
 during implementation and have been deleted.
 
-### TD-006 — Presence gate ignores CTAP options (accepted)
+### TD-006 — Presence gate ignores CTAP options (resolved)
 
-Keep the command-byte gate from ADR-019: the dedicated two-key combo is the only
-user-presence source and cannot be bypassed by `up=false`. A host test covers
-that behavior. This is a deliberate stricter policy, not pending work.
+Default firmware still requires the dedicated combo for every interactive
+command. ADR-036 adds `silent_auth` for `GET_ASSERTION` with `up=false` and a
+non-empty allow list; host tests cover both policies and fail-closed parsing.
 
 ### TD-007 — Vendored `trouble-host` README stub
 
@@ -420,10 +431,10 @@ images and the archived per-board key.
 ## Status
 
 - FIDO2: implemented; `cargo check`, `cargo build --release`, and the
-  non-C6 compile guard check pass (2026-11-26). Six host tests pass with
+  non-C6 compile guard check pass (2026-11-26). Seven host tests pass with
   `InMemoryFlash` and a deterministic key source: registration, assertion,
   signature verification, counter persistence, distinct IDs, presence gating,
-  and JTAG debug-token parsing.
+  silent-auth gating, and JTAG debug-token parsing.
 - Documentation: architecture notes and Mermaid activity diagrams are current;
   root `README.md` links to them. The provisioning guide covers HMAC eFuse
   burning, Secure Boot V2/flash encryption, hard JTAG lockout, and the

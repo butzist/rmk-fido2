@@ -3,6 +3,10 @@
 This fork's optional FIDO2 provisioning runbook is in
 [firmware-provisioning.md](firmware-provisioning.md).
 
+The optional `silent_auth` feature allows CTAP `up=false` assertions that name a
+credential in an allow list without a fresh key press. It is off by default;
+enable it only if that trade-off is intentional.
+
 To run this example, you should have latest Rust installed. The full instruction of installing esp Rust toolchain can be found [here](https://docs.esp-rs.org/book/installation/index.html).
 
 [`espflash`](https://github.com/esp-rs/espflash) should also be installed:
