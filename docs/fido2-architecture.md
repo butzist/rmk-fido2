@@ -98,7 +98,7 @@ flowchart TD
     G --> H{"CTAPHID action"}
     H -- "None" --> A
     H -- "Send or Wink" --> I["Send reply packets to FIDO_RESPONSE"]
-    H -- "Cancel" --> J["ctaphid.abort(cid); pending CTAP still finishes"]
+    H -- "Cancel" --> J["abort idle channel; during presence wait, answer KEEPALIVE_CANCEL"]
     H -- "Process CBOR" --> K["CTAP command dispatch"]
     K --> I
     I --> L["GATT loop receives response"]
@@ -148,6 +148,7 @@ flowchart TD
     I -- "No" --> K["Wait up to 100ms"]
     J --> K
     K --> F
+    K -. "CANCEL for cid" .-> X["Publish FIDO CANCELLED; send KEEPALIVE_CANCEL"]
     H --> Q["Enqueue CTAPHID error reply"]
     N --> O["Authenticator::process"]
     O --> R["Publish FIDO OK or FIDO FAILED"]
@@ -556,8 +557,9 @@ still need hardware validation.
   dedicated two-key combo. `GET_ASSERTION` also requires it unless the firmware
   is built with `silent_auth` and the request sets `up=false` with a non-empty
   allow list (ADR-036).
-- CTAPHID CANCEL maps to `ctaphid.abort(cid)` and does not interrupt an
-  in-progress CTAP operation. KEEPALIVE is sent while waiting for user presence.
+- CTAPHID CANCEL interrupts the presence wait and answers `KeepaliveCancel`. An
+  operation already inside `Authenticator::process` still finishes because that
+  call is synchronous. KEEPALIVE is sent while waiting for user presence.
 - Only one concurrent CTAPHID session is supported; the channel state is shared
   by the BLE profiles.
 - The credential store holds at most 16 credentials.

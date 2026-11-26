@@ -229,8 +229,8 @@ where
                     send_packets(profile_id, packets).await;
                 }
                 ctaphid::Action::Cancel { cid } => {
-                    // CANCEL arrives while the authenticator is busy; the
-                    // current implementation finishes the pending request first.
+                    // CANCEL outside the presence wait is handled after the
+                    // synchronous CTAP call returns to this loop.
                     publish_event(FidoStatusEvent(FidoStatus::Cancelled));
                     ctaphid.abort(cid);
                 }
@@ -247,6 +247,7 @@ where
                         let deadline = Instant::now() + PRESENCE_TIMEOUT;
                         let mut keepalive_at = Instant::now() + KEEPALIVE_INTERVAL;
                         let mut accepted = false;
+                        let mut cancelled = false;
                         loop {
                             let now = Instant::now();
                             if now >= deadline {
@@ -262,13 +263,33 @@ where
                                     send_packets(profile_id, packets).await;
                                 }
                             }
-                            match select(Timer::after_millis(100), PRESENCE_EVENTS.receive()).await {
-                                Either::First(_) => {}
-                                Either::Second(()) => {
+                            let presence_or_tick = select(Timer::after_millis(100), PRESENCE_EVENTS.receive());
+                            match select(presence_or_tick, FIDO_REQUEST.receive()).await {
+                                Either::First(Either::First(_)) => {}
+                                Either::First(Either::Second(())) => {
                                     accepted = true;
                                     break;
                                 }
+                                Either::Second((report_profile_id, packet)) => {
+                                    match ctaphid.handle_report(&packet, now_ms()) {
+                                        ctaphid::Action::Cancel { cid: cancel_cid } if cancel_cid == cid => {
+                                            cancelled = true;
+                                            break;
+                                        }
+                                        ctaphid::Action::Send(packets) | ctaphid::Action::Wink(packets) => {
+                                            send_packets(report_profile_id, packets).await;
+                                        }
+                                        _ => {}
+                                    }
+                                }
                             }
+                        }
+                        if cancelled {
+                            publish_event(FidoStatusEvent(FidoStatus::Cancelled));
+                            if let Ok(packets) = ctaphid.response(cid, cmd, &[Status::KeepaliveCancel.code()]) {
+                                send_packets(profile_id, packets).await;
+                            }
+                            continue;
                         }
                         if !accepted {
                             publish_event(FidoStatusEvent(FidoStatus::Timeout));

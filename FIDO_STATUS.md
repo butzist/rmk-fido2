@@ -173,10 +173,11 @@ opt-in for silent `GET_ASSERTION`.
 
 ### ADR-020 — CANCEL semantics: Accepted
 
-Map CTAPHID CANCEL to `ctaphid.abort(cid)`. The pending CTAP operation is not
-interrupted because the FIDO task does not poll CANCEL while calling the
-synchronous authenticator. Do not claim full CTAPHID CANCEL conformance until
-this is restructured.
+Map CTAPHID CANCEL to `ctaphid.abort(cid)` outside the presence wait. While
+waiting for the key combo, `FidoService` keeps draining `FIDO_REQUEST`; a CANCEL
+for the busy channel ends the wait and answers `KeepaliveCancel`. A CTAP
+operation already inside the synchronous `Authenticator::process` still finishes.
+Do not claim full CTAPHID CANCEL conformance until that call is restructured.
 
 ### ADR-021 — Nix dependency fetching: Accepted
 
@@ -375,11 +376,11 @@ The driver uses BinaryColor for compatibility with RMK renderers. Every flush
 writes a blank red RAM plane; a dedicated tri-color renderer is needed before
 the red channel can show status.
 
-### TD-004 — CTAPHID CANCEL does not interrupt CTAP
+### TD-004 — CANCEL cannot interrupt synchronous CTAP processing
 
-CANCEL currently maps to `ctaphid.abort(cid)` (ADR-020), while KEEPALIVE is sent
-during the presence wait. A CTAP operation already inside `Authenticator::process`
-still finishes. Track before claiming full CTAPHID conformance.
+CANCEL now interrupts the presence wait and answers `KeepaliveCancel` (ADR-020).
+Only an operation already inside `Authenticator::process` still finishes. Track
+this before claiming full CTAPHID conformance.
 
 ### TD-005 — `/tmp` scratch clones (resolved)
 
