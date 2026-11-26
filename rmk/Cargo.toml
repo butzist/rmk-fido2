@@ -360,8 +360,8 @@ bt-hci = { version = "0.11", optional = true }
 embassy-crypto = { git = "https://github.com/embassy-rs/embassy.git", rev = "bd35bd7a7d19147c8bcae9c2eda99b25e597294c", optional = true }
 embassy-crypto-rustcrypto = { git = "https://github.com/embassy-rs/embassy.git", rev = "bd35bd7a7d19147c8bcae9c2eda99b25e597294c", optional = true, features = ["embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cmac"] }
 rand_chacha = { version = "0.9", default-features = false, optional = true }
-ctaphid = { git = "https://github.com/pathscale/se-fido.git", rev = "10d60fe44183022984cef958f915343bb2b27fce", package = "se-fido-ctaphid", default-features = false, optional = true }
-ctap2 = { git = "https://github.com/pathscale/se-fido.git", rev = "10d60fe44183022984cef958f915343bb2b27fce", package = "se-fido-ctap2", default-features = false, optional = true }
+ctaphid = { git = "https://github.com/butzist/se-fido.git", branch = "master", package = "se-fido-ctaphid", default-features = false, optional = true }
+ctap2 = { git = "https://github.com/butzist/se-fido.git", branch = "master", package = "se-fido-ctap2", default-features = false, optional = true }
 p256 = { version = "0.13", default-features = false, features = [
     "alloc",
     "arithmetic",

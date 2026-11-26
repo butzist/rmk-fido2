@@ -2794,7 +2794,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "se-fido-ctap2"
 version = "0.2.0"
-source = "git+https://github.com/pathscale/se-fido.git?rev=10d60fe44183022984cef958f915343bb2b27fce#10d60fe44183022984cef958f915343bb2b27fce"
+source = "git+https://github.com/butzist/se-fido.git?branch=master#544a9758d446847c314c3e92cfc06a96ea236e14"
 dependencies = [
  "p256 0.13.2",
  "sha2 0.10.9",
@@ -2803,7 +2803,7 @@ dependencies = [
 [[package]]
 name = "se-fido-ctaphid"
 version = "0.1.0"
-source = "git+https://github.com/pathscale/se-fido.git?rev=10d60fe44183022984cef958f915343bb2b27fce#10d60fe44183022984cef958f915343bb2b27fce"
+source = "git+https://github.com/butzist/se-fido.git?branch=master#544a9758d446847c314c3e92cfc06a96ea236e14"
 
 [[package]]
 name = "sec1"
