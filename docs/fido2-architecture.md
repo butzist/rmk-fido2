@@ -94,7 +94,7 @@ flowchart TD
     C --> D{"FIDO_REQUEST queue has space?"}
     D -- "No" --> E["Drop packet and warn"]
     D -- "Yes" --> F["Queue profile id plus packet"]
-    F --> G["FidoService calls ctaphid.handle_report"]
+    F --> G["FidoService selects server for profile id"]
     G --> H{"CTAPHID action"}
     H -- "None" --> A
     H -- "Send or Wink" --> I["Send reply packets to FIDO_RESPONSE"]
@@ -107,7 +107,11 @@ flowchart TD
     M -- "Yes" --> N["Notify FIDO Status 0xF1DA"]
     N --> A
     O["BLE disconnect"] --> P["Clear pending presence and FIDO_REQUEST"]
+    P --> Q["Reset only that profile's CTAPHID server"]
 ```
+
+Each BLE profile has its own CTAPHID server. A disconnect resets only that
+profile's server; other profiles keep their channel state.
 
 ### User presence
 
@@ -564,8 +568,9 @@ still need hardware validation.
   `AsyncAuthenticator` yields during store and HMAC work, but a CTAP operation
   already in progress still finishes: dropping its future could interrupt a
   flash write. KEEPALIVE is sent while waiting for user presence.
-- Only one concurrent CTAPHID session is supported; the channel state is shared
-  by the BLE profiles.
+- Only the selected BLE profile is served. CTAPHID state is isolated per
+  profile, but concurrent FIDO sessions from multiple profiles remain
+  unsupported.
 - The credential store holds at most 16 credentials.
 - The e-paper renderer uses `Weact29Color` for black/white/red output, but
   partial refresh timing and ghosting are not yet hardware-validated.

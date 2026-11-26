@@ -722,7 +722,7 @@ async fn gatt_events_task(
                 #[cfg(feature = "passkey_entry")]
                 passkey_state.clear();
                 #[cfg(feature = "fido2")]
-                crate::fido2::on_disconnect();
+                crate::fido2::on_disconnect(profile_id);
                 info!("[gatt] disconnected: {:?}", reason);
                 break;
             }

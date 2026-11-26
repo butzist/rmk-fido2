@@ -316,6 +316,14 @@ BW and red RAM planes. Draw normal status text and the battery bar in black, and
 draw FIDO `FAILED`, `TIMEOUT`, and `CANCELLED` text in red. Panel LUT and refresh
 timing still need hardware validation (TD-008).
 
+### ADR-039 — Per-profile CTAPHID state: Accepted
+
+Keep one `ctaphid::Server` per BLE profile, including the dongle slot, and
+index it by the profile id carried in `FIDO_REQUEST`. Only the selected profile's
+writes are queued. On disconnect, signal `FIDO_RESET` and replace only that
+profile's server. Concurrent FIDO sessions from multiple profiles remain
+unsupported.
+
 ## Prioritized TODOs
 
 ### P0 — FIDO2 feature
@@ -370,6 +378,7 @@ timing still need hardware validation (TD-008).
 - [x] TODO-036: Support CTAP `up=false` assertions behind the example's `silent_auth` feature, with allow-list and CBOR checks covered by host tests.
 - [x] TODO-037: Switch ESP32-C6 firmware to `AsyncAuthenticator` with async store/backend adapters and yielding HMAC polls.
 - [x] TODO-038: Replace the e-paper `BinaryColor` framebuffer with tri-color `Weact29Color` and use red for FIDO alert states.
+- [x] TODO-039: Keep CTAPHID state per BLE profile and reset only the disconnected profile's server.
 
 ## TECHDEBT
 
@@ -380,11 +389,11 @@ credential operations, and HMAC waits no longer call `block_on`. The synchronous
 `CredentialStore` adapter remains for host tests and uses per-operation
 `block_on`. Never add a path that holds the flash mutex across a CTAP operation.
 
-### TD-002 — CTAPHID channel state is global
+### TD-002 — CTAPHID channel state is global (resolved)
 
-The CTAPHID server is a single state machine shared across BLE profiles. Only
-the selected profile should be served; multi-profile concurrent FIDO sessions
-are not supported.
+`FidoService` keeps one CTAPHID server per BLE profile and resets only the
+disconnected profile's server. Only the selected profile is served; concurrent
+FIDO sessions from multiple profiles remain unsupported.
 
 ### TD-003 — E-paper red plane initially unused (resolved)
 
@@ -452,7 +461,8 @@ images and the archived per-board key.
   non-C6 compile guard check pass (2026-11-26). Seven host tests pass with
   `InMemoryFlash` and a deterministic key source: registration, assertion,
   signature verification, counter persistence, distinct IDs, presence gating,
-  silent-auth gating, and JTAG debug-token parsing.
+  silent-auth gating, and JTAG debug-token parsing. CTAPHID state is isolated
+  per BLE profile and reset on disconnect (ADR-039).
 - Documentation: architecture notes and Mermaid activity diagrams are current;
   root `README.md` links to them. The provisioning guide covers HMAC eFuse
   burning, Secure Boot V2/flash encryption, hard JTAG lockout, and the
