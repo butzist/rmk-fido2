@@ -197,13 +197,13 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["Keyboard status event"] --> B["DisplayProcessor coalesces for 1s"]
-    B --> C["Weact29Renderer draws BinaryColor framebuffer"]
+    B --> C["Weact29Renderer draws Weact29Color framebuffer"]
     C --> D{"Connection signature changed?"}
     D -- "Yes" --> E["Request full refresh"]
     D -- "No" --> F{"Partial refresh budget left?"}
     F -- "No" --> E
-    E --> G["Write BW RAM and blank red RAM"]
-    F -- "Yes" --> H["Write BW RAM and blank red RAM"]
+    E --> G["Write BW and red RAM"]
+    F -- "Yes" --> H["Write BW and red RAM"]
     G --> I["Update control 0xF7 and activate"]
     H --> J["Update control 0x0C and activate"]
     I --> K["Wait for busy to clear, then sleep"]
@@ -529,9 +529,9 @@ may conflict with a real board, so change them in `main.rs` as needed:
 | BUSY | GPIO15 |
 
 `Weact29Eink` implements RMK's `DisplayDriver` over an async `SpiBus<u8>` and
-keeps a binary framebuffer. `Weact29Renderer` shows layer, WPM, battery
-level/charging state, the active USB/BLE link, and FIDO2 status. The red plane
-is currently kept blank because the renderer uses `BinaryColor`.
+keeps separate black and red framebuffer planes. `Weact29Renderer` shows layer,
+WPM, battery level/charging state, the active USB/BLE link, and FIDO2 status.
+Normal fields are black; FIDO failure, timeout, and cancellation text is red.
 
 ```mermaid
 flowchart LR
@@ -543,8 +543,8 @@ flowchart LR
 ```
 
 The renderer shows `IDLE`, `PRESENCE`, `WORKING`, `OK`, `FAILED`, `TIMEOUT`, or
-`CANCELLED`. Completed statuses stay visible until the next FIDO2 event or BLE
-disconnect.
+`CANCELLED`, with the last three in red. Completed statuses stay visible until
+the next FIDO2 event or BLE disconnect.
 
 `DisplayProcessor` coalesces events with a one-second minimum render interval.
 The renderer requests a full refresh when the connection signature changes; the
@@ -567,8 +567,8 @@ still need hardware validation.
 - Only one concurrent CTAPHID session is supported; the channel state is shared
   by the BLE profiles.
 - The credential store holds at most 16 credentials.
-- The e-paper renderer uses `BinaryColor`; the red plane is blank, and partial
-  refresh timing and ghosting are not yet hardware-validated.
+- The e-paper renderer uses `Weact29Color` for black/white/red output, but
+  partial refresh timing and ghosting are not yet hardware-validated.
 - The firmware build and release build pass, but hardware validation of
   WebAuthn registration/authentication, split coexistence, e-paper timing,
   eFuse read-protection, and JTAG state is still pending.

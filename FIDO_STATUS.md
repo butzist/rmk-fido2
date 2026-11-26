@@ -190,8 +190,8 @@ mode does not try to resolve patch sources absent from the lock file.
 ### ADR-022 — E-ink driver interface: Accepted
 
 Implement `Weact29Eink` over `embedded_hal_async::spi::SpiBus<u8>` with discrete
-CS/DC/RST/BUSY pins and an owned `BinaryColor` framebuffer. Keep the red plane
-blank instead of adding a tri-color renderer; TD-003 tracks the limitation.
+CS/DC/RST/BUSY pins and owned monochrome planes. The initial `BinaryColor`
+framebuffer was superseded by ADR-038, which enables the red plane.
 
 ### ADR-023 — E-ink example wiring: Accepted
 
@@ -309,6 +309,13 @@ tests and other callers. Do not cancel an in-flight CTAP operation by dropping
 its future: a flash write could be interrupted. CANCEL still ends only the
 presence wait (ADR-020, TD-004).
 
+### ADR-038 — Tri-color e-ink renderer: Accepted
+
+Represent panel pixels as `Weact29Color` (`White`, `Black`, `Red`) and write both
+BW and red RAM planes. Draw normal status text and the battery bar in black, and
+draw FIDO `FAILED`, `TIMEOUT`, and `CANCELLED` text in red. Panel LUT and refresh
+timing still need hardware validation (TD-008).
+
 ## Prioritized TODOs
 
 ### P0 — FIDO2 feature
@@ -362,6 +369,7 @@ presence wait (ADR-020, TD-004).
 - [x] TODO-035: Provide scripts, `just` recipes, and an ordered runbook for key generation, eFuse burning, signed images, JTAG/Secure Boot lockdown, flash-encryption release mode, and encrypted updates.
 - [x] TODO-036: Support CTAP `up=false` assertions behind the example's `silent_auth` feature, with allow-list and CBOR checks covered by host tests.
 - [x] TODO-037: Switch ESP32-C6 firmware to `AsyncAuthenticator` with async store/backend adapters and yielding HMAC polls.
+- [x] TODO-038: Replace the e-paper `BinaryColor` framebuffer with tri-color `Weact29Color` and use red for FIDO alert states.
 
 ## TECHDEBT
 
@@ -378,11 +386,12 @@ The CTAPHID server is a single state machine shared across BLE profiles. Only
 the selected profile should be served; multi-profile concurrent FIDO sessions
 are not supported.
 
-### TD-003 — E-paper red plane initially unused
+### TD-003 — E-paper red plane initially unused (resolved)
 
-The driver uses BinaryColor for compatibility with RMK renderers. Every flush
-writes a blank red RAM plane; a dedicated tri-color renderer is needed before
-the red channel can show status.
+The driver now uses `Weact29Color` and writes both BW and red RAM planes. The
+renderer draws FIDO failure, timeout, and cancellation text in red; host tests
+cover plane packing and red output. LUT and refresh timing remain unvalidated
+(TD-008).
 
 ### TD-004 — CANCEL cannot interrupt CTAP processing after presence
 
@@ -454,9 +463,10 @@ images and the archived per-board key.
 - Build/package: `nix build .#firmware` passes and produces a RISC-V ELF.
 - E-ink: driver, renderer, documentation, and opt-in example wiring are
   implemented. `cargo check` and `cargo build --release` pass with
-  `eink_weact_29`. Host unit tests cover framebuffer bit packing and renderer
-  output (sleeping/status fields/battery bar/FIDO status; full-refresh request
-  on connection change with `_ble`). No SPI driver is mocked.
+  `eink_weact_29`. Host unit tests cover both framebuffer planes and renderer
+  output (sleeping/status fields/battery bar/FIDO status, red FIDO alerts, and
+  full-refresh request on connection change with `_ble`). No SPI driver is
+  mocked.
 - Async audit: FIDO GATT/channel/timer waits and e-paper SPI/timer waits are
   genuinely async. Presence key tracking is synchronous. Firmware runs
   `AsyncAuthenticator` with async store and HMAC adapters (ADR-037); the

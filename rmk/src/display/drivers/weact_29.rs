@@ -1,18 +1,54 @@
 //! SPI driver for the WeAct 2.9" black/white/red e-paper panel.
 //!
 //! The panel is 128x296 and is compatible with the SSD1680/SSD1683 command set.
-//! It uses RMK's [`BinaryColor`] framebuffer convention: [`BinaryColor::On`]
-//! draws black and the red plane is kept blank.
+//! [`Weact29Color`] selects one of the panel's three physical colors.
 
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use embedded_graphics::pixelcolor::BinaryColor;
+use embedded_graphics::pixelcolor::{PixelColor, raw::RawU2};
 use embedded_graphics::prelude::*;
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal_async::spi::SpiBus as AsyncSpiBus;
 
 use super::super::DisplayDriver;
+
+/// Pixel colors supported by the tri-color panel.
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
+pub enum Weact29Color {
+    /// White: neither plane is set.
+    #[default]
+    White,
+    /// Black pixel in the BW plane.
+    Black,
+    /// Red pixel in the red plane.
+    Red,
+}
+
+impl PixelColor for Weact29Color {
+    type Raw = RawU2;
+}
+
+impl From<RawU2> for Weact29Color {
+    fn from(raw: RawU2) -> Self {
+        match raw.into_inner() {
+            1 => Self::Black,
+            2 => Self::Red,
+            _ => Self::White,
+        }
+    }
+}
+
+impl From<Weact29Color> for RawU2 {
+    fn from(color: Weact29Color) -> Self {
+        let raw = match color {
+            Weact29Color::White => 0,
+            Weact29Color::Black => 1,
+            Weact29Color::Red => 2,
+        };
+        RawU2::new(raw)
+    }
+}
 
 /// Panel width in pixels.
 pub const WIDTH: usize = 128;
@@ -26,7 +62,6 @@ const STRIDE: usize = WIDTH / 8;
 pub const MAX_PARTIAL_REFRESHES: u8 = 8;
 
 static FULL_REFRESH_REQUESTED: AtomicBool = AtomicBool::new(false);
-const BLANK_RED_PLANE: [u8; FRAMEBUFFER_LEN] = [0; FRAMEBUFFER_LEN];
 
 const SW_RESET: u8 = 0x12;
 const DATA_ENTRY_MODE: u8 = 0x11;
@@ -69,6 +104,7 @@ pub struct Weact29Eink<SPI, CS, DC, RST, BUSY> {
     rst: RST,
     busy: BUSY,
     bw: [u8; FRAMEBUFFER_LEN],
+    red: [u8; FRAMEBUFFER_LEN],
     partial_refreshes: u8,
 }
 
@@ -89,6 +125,7 @@ where
             rst,
             busy,
             bw: [0; FRAMEBUFFER_LEN],
+            red: [0; FRAMEBUFFER_LEN],
             partial_refreshes: 0,
         }
     }
@@ -145,9 +182,11 @@ where
 
     async fn update(&mut self, full: bool) {
         self.set_ram_window().await;
-        let Self { spi, cs, dc, bw, .. } = self;
+        let Self {
+            spi, cs, dc, bw, red, ..
+        } = self;
         write_ram(spi, cs, dc, WRITE_BW_RAM, bw).await;
-        write_ram(spi, cs, dc, WRITE_RED_RAM, &BLANK_RED_PLANE).await;
+        write_ram(spi, cs, dc, WRITE_RED_RAM, red).await;
         self.write_command(UPDATE_CONTROL).await;
         self.write_data(&[if full { FULL_UPDATE } else { PARTIAL_UPDATE }])
             .await;
@@ -165,7 +204,7 @@ impl<SPI, CS, DC, RST, BUSY> OriginDimensions for Weact29Eink<SPI, CS, DC, RST, 
 }
 
 impl<SPI, CS, DC, RST, BUSY> DrawTarget for Weact29Eink<SPI, CS, DC, RST, BUSY> {
-    type Color = BinaryColor;
+    type Color = Weact29Color;
     type Error = Infallible;
 
     fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
@@ -176,7 +215,9 @@ impl<SPI, CS, DC, RST, BUSY> DrawTarget for Weact29Eink<SPI, CS, DC, RST, BUSY> 
             if !(0..WIDTH as i32).contains(&x) || !(0..HEIGHT as i32).contains(&y) {
                 continue;
             }
-            set_pixel(&mut self.bw, x as usize, y as usize, color);
+            let (x, y) = (x as usize, y as usize);
+            set_pixel(&mut self.bw, x, y, color == Weact29Color::Black);
+            set_pixel(&mut self.red, x, y, color == Weact29Color::Red);
         }
         Ok(())
     }
@@ -232,13 +273,14 @@ where
     cs.set_high().ok();
 }
 
-fn set_pixel(buffer: &mut [u8], x: usize, y: usize, color: BinaryColor) {
+fn set_pixel(buffer: &mut [u8], x: usize, y: usize, active: bool) {
     let index = y * STRIDE + x / 8;
     let mask = 0x80 >> (x % 8);
     if let Some(byte) = buffer.get_mut(index) {
-        match color {
-            BinaryColor::On => *byte |= mask,
-            BinaryColor::Off => *byte &= !mask,
+        if active {
+            *byte |= mask;
+        } else {
+            *byte &= !mask;
         }
     }
 }
@@ -250,15 +292,30 @@ mod tests {
     #[test]
     fn framebuffer_uses_msb_first_pixels() {
         let mut buffer = [0u8; FRAMEBUFFER_LEN];
-        set_pixel(&mut buffer, 0, 0, BinaryColor::On);
-        set_pixel(&mut buffer, 7, 0, BinaryColor::On);
-        set_pixel(&mut buffer, 8, 0, BinaryColor::On);
-        set_pixel(&mut buffer, 127, 295, BinaryColor::On);
+        set_pixel(&mut buffer, 0, 0, true);
+        set_pixel(&mut buffer, 7, 0, true);
+        set_pixel(&mut buffer, 8, 0, true);
+        set_pixel(&mut buffer, 127, 295, true);
         assert_eq!(buffer[0], 0b1000_0001);
         assert_eq!(buffer[1], 0b1000_0000);
         assert_eq!(buffer[FRAMEBUFFER_LEN - 1], 0b0000_0001);
 
-        set_pixel(&mut buffer, 0, 0, BinaryColor::Off);
+        set_pixel(&mut buffer, 0, 0, false);
         assert_eq!(buffer[0], 0b0000_0001);
+    }
+
+    #[test]
+    fn tri_color_pixels_are_written_to_separate_planes() {
+        let mut bw = [0u8; FRAMEBUFFER_LEN];
+        let mut red = [0u8; FRAMEBUFFER_LEN];
+        for (x, color) in [Weact29Color::Black, Weact29Color::Red, Weact29Color::White]
+            .into_iter()
+            .enumerate()
+        {
+            set_pixel(&mut bw, x, 0, color == Weact29Color::Black);
+            set_pixel(&mut red, x, 0, color == Weact29Color::Red);
+        }
+        assert_eq!(bw[0], 0b1000_0000);
+        assert_eq!(red[0], 0b0100_0000);
     }
 }

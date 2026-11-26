@@ -2,12 +2,12 @@ use core::fmt::Write as _;
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::mono_font::ascii::FONT_6X9;
-use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::Text;
 use rmk_types::battery::{BatteryStatus, ChargeState};
 
+use super::super::drivers::weact_29::Weact29Color;
 #[cfg(feature = "_ble")]
 use super::super::drivers::weact_29::request_full_refresh;
 use crate::display::{DisplayRenderer, RenderContext};
@@ -18,9 +18,11 @@ use crate::types::ble::BleState;
 #[cfg(feature = "_ble")]
 use crate::types::connection::ConnectionType;
 
-const TEXT_STYLE: MonoTextStyle<'_, BinaryColor> = MonoTextStyle::new(&FONT_6X9, BinaryColor::On);
-const STROKE: PrimitiveStyle<BinaryColor> = PrimitiveStyle::with_stroke(BinaryColor::On, 1);
-const FILL: PrimitiveStyle<BinaryColor> = PrimitiveStyle::with_fill(BinaryColor::On);
+const TEXT_STYLE: MonoTextStyle<'_, Weact29Color> = MonoTextStyle::new(&FONT_6X9, Weact29Color::Black);
+#[cfg(feature = "fido2")]
+const ALERT_TEXT_STYLE: MonoTextStyle<'_, Weact29Color> = MonoTextStyle::new(&FONT_6X9, Weact29Color::Red);
+const STROKE: PrimitiveStyle<Weact29Color> = PrimitiveStyle::with_stroke(Weact29Color::Black, 1);
+const FILL: PrimitiveStyle<Weact29Color> = PrimitiveStyle::with_fill(Weact29Color::Black);
 
 /// Status renderer for the WeAct 2.9" e-paper panel.
 ///
@@ -33,8 +35,8 @@ pub struct Weact29Renderer {
     last_connection: Option<u8>,
 }
 
-impl DisplayRenderer<BinaryColor> for Weact29Renderer {
-    async fn render<D: DrawTarget<Color = BinaryColor>>(&mut self, ctx: &RenderContext, display: &mut D) {
+impl DisplayRenderer<Weact29Color> for Weact29Renderer {
+    async fn render<D: DrawTarget<Color = Weact29Color>>(&mut self, ctx: &RenderContext, display: &mut D) {
         #[cfg(feature = "_ble")]
         {
             let connection = connection_signature(ctx);
@@ -44,7 +46,7 @@ impl DisplayRenderer<BinaryColor> for Weact29Renderer {
             self.last_connection = Some(connection);
         }
 
-        display.clear(BinaryColor::Off).ok();
+        display.clear(Weact29Color::White).ok();
         Line::new(Point::new(4, 26), Point::new(123, 26))
             .into_styled(STROKE)
             .draw(display)
@@ -70,9 +72,14 @@ impl DisplayRenderer<BinaryColor> for Weact29Renderer {
                 FidoStatus::Timeout => "TIMEOUT",
                 FidoStatus::Cancelled => "CANCELLED",
             };
+            let alert = matches!(
+                ctx.fido_status,
+                FidoStatus::Failed | FidoStatus::Timeout | FidoStatus::Cancelled
+            );
+            let style = if alert { ALERT_TEXT_STYLE } else { TEXT_STYLE };
             let mut fido_text: heapless::String<16> = heapless::String::new();
             write!(fido_text, "FIDO {state}").ok();
-            Text::new(&fido_text, Point::new(4, 44), TEXT_STYLE).draw(display).ok();
+            Text::new(&fido_text, Point::new(4, 44), style).draw(display).ok();
         }
 
         let mut battery_text: heapless::String<32> = heapless::String::new();
@@ -192,24 +199,24 @@ mod tests {
     use crate::display::drivers::weact_29::take_full_refresh_requested;
     use crate::display::drivers::weact_29::{HEIGHT, WIDTH};
 
-    /// A 128x296 binary draw target. This exercises the renderer without an SPI
-    /// bus or any of the panel driver's command sequence.
+    /// A 128x296 draw target. This exercises the renderer without an SPI bus or
+    /// any of the panel driver's command sequence.
     struct TestDisplay {
-        pixels: [bool; WIDTH * HEIGHT],
+        pixels: [Weact29Color; WIDTH * HEIGHT],
         clears: usize,
     }
 
     impl Default for TestDisplay {
         fn default() -> Self {
             Self {
-                pixels: [false; WIDTH * HEIGHT],
+                pixels: [Weact29Color::White; WIDTH * HEIGHT],
                 clears: 0,
             }
         }
     }
 
     impl TestDisplay {
-        fn region(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<bool> {
+        fn region(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<Weact29Color> {
             let mut region = Vec::new();
             for y in y0..y1 {
                 for x in x0..x1 {
@@ -219,17 +226,28 @@ mod tests {
             region
         }
 
-        fn any_on(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
-            self.region(x0, y0, x1, y1).iter().any(|on| *on)
+        fn any_ink(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+            self.region(x0, y0, x1, y1)
+                .iter()
+                .any(|color| *color != Weact29Color::White)
         }
 
-        fn count_on(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> usize {
-            self.region(x0, y0, x1, y1).iter().filter(|on| **on).count()
+        fn count_black(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> usize {
+            self.region(x0, y0, x1, y1)
+                .iter()
+                .filter(|color| **color == Weact29Color::Black)
+                .count()
+        }
+
+        fn any_red(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+            self.region(x0, y0, x1, y1)
+                .iter()
+                .any(|color| *color == Weact29Color::Red)
         }
     }
 
     impl DrawTarget for TestDisplay {
-        type Color = BinaryColor;
+        type Color = Weact29Color;
         type Error = core::convert::Infallible;
 
         fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
@@ -238,7 +256,7 @@ mod tests {
         {
             for Pixel(point, color) in pixels {
                 if point.x >= 0 && point.x < WIDTH as i32 && point.y >= 0 && point.y < HEIGHT as i32 {
-                    self.pixels[point.y as usize * WIDTH + point.x as usize] = color.is_on();
+                    self.pixels[point.y as usize * WIDTH + point.x as usize] = color;
                 }
             }
             Ok(())
@@ -246,7 +264,7 @@ mod tests {
 
         fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
             self.clears += 1;
-            self.pixels.fill(color.is_on());
+            self.pixels.fill(color);
             Ok(())
         }
     }
@@ -279,9 +297,9 @@ mod tests {
 
         assert_eq!(display.clears, 1);
         assert_text(&display, "SLEEPING", Point::new(4, 44));
-        assert!(!display.any_on(4, 12, 100, 21));
-        assert!(!display.any_on(4, 218, 100, 227));
-        assert!(display.any_on(4, 26, 124, 27));
+        assert!(!display.any_ink(4, 12, 100, 21));
+        assert!(!display.any_ink(4, 218, 100, 227));
+        assert!(display.any_ink(4, 26, 124, 27));
     }
 
     #[test]
@@ -308,7 +326,7 @@ mod tests {
         assert_text(&display, "LINK WIRED", Point::new(4, 260));
         assert_text(&display, "KEY Caps 1 Num 0", Point::new(4, 278));
         // 42% of the usable bar width, 8 pixels tall.
-        assert_eq!(display.count_on(6, 234, 55, 242), 49 * 8);
+        assert_eq!(display.count_black(6, 234, 55, 242), 49 * 8);
     }
 
     #[cfg(feature = "fido2")]
@@ -328,6 +346,10 @@ mod tests {
         ctx.fido_status = FidoStatus::Success;
         block_on(renderer.render(&ctx, &mut display));
         assert_text(&display, "FIDO OK", Point::new(4, 44));
+
+        ctx.fido_status = FidoStatus::Failed;
+        block_on(renderer.render(&ctx, &mut display));
+        assert!(display.any_red(4, 44, 100, 54));
     }
 
     #[cfg(feature = "_ble")]
