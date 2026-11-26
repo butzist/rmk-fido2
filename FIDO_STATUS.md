@@ -375,11 +375,11 @@ still finishes. Track before claiming full CTAPHID conformance.
 `/tmp/opencode/se-fido` and `/tmp/opencode/esp-hal` were reference clones used
 during implementation and have been deleted.
 
-### TD-006 — Presence gate ignores CTAP options
+### TD-006 — Presence gate ignores CTAP options (accepted)
 
-The FIDO task gates on the command byte before option parsing, so silent
-`GET_ASSERTION` requests still require the key combo. This is deliberate for the
-first release (ADR-019) but is stricter than CTAP option handling.
+Keep the command-byte gate from ADR-019: the dedicated two-key combo is the only
+user-presence source and cannot be bypassed by `up=false`. A host test covers
+that behavior. This is a deliberate stricter policy, not pending work.
 
 ### TD-007 — Vendored `trouble-host` README stub
 

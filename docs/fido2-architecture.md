@@ -548,7 +548,8 @@ still need hardware validation.
 
 - Presence is requested for the command byte before CTAP options are parsed.
   `MAKE_CREDENTIAL`, `GET_ASSERTION`, `RESET`, and `SELECTION` always require the
-  two-key combo, including requests that set `up=false`.
+  dedicated two-key combo, including requests that set `up=false`. There is no
+  option-based opt-out from that combo (ADR-019).
 - CTAPHID CANCEL maps to `ctaphid.abort(cid)` and does not interrupt an
   in-progress CTAP operation. KEEPALIVE is sent while waiting for user presence.
 - Only one concurrent CTAPHID session is supported; the channel state is shared

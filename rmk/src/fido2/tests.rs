@@ -251,6 +251,10 @@ fn presence_gating_only_applies_to_interactive_commands() {
         command::SELECTION,
     ] {
         assert!(needs_presence(&Bytes::copy_from_slice(&[command, 0xa0])));
+        // A CTAP `up=false` option must not bypass the dedicated two-key combo.
+        assert!(needs_presence(&Bytes::copy_from_slice(&[
+            command, 0xa1, 0x62, b'u', b'p', 0xf4,
+        ])));
     }
     for command in [
         command::GET_INFO,
