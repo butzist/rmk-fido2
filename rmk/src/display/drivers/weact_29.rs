@@ -52,6 +52,11 @@ pub(crate) fn request_full_refresh() {
     FULL_REFRESH_REQUESTED.store(true, Ordering::Release);
 }
 
+#[cfg(test)]
+pub(crate) fn take_full_refresh_requested() -> bool {
+    FULL_REFRESH_REQUESTED.swap(false, Ordering::AcqRel)
+}
+
 /// WeAct 2.9" e-paper driver using an async SPI bus and discrete control pins.
 ///
 /// `SPI` must implement [`embedded_hal_async::spi::SpiBus`] with `u8` words.

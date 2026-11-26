@@ -121,6 +121,9 @@ impl StoredCredential {
     }
 }
 
+/// Values stored in the FIDO flash map. Credentials stay inline because the
+/// flash buffer is already bounded and boxing would add a heap allocation.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum FidoValue {
     Credential(StoredCredential),
@@ -142,8 +145,17 @@ struct StoreInner<F: AsyncMultiwriteNorFlash> {
 
 impl<F: AsyncMultiwriteNorFlash> StoreInner<F> {
     fn new(flash: F, range: Range<u32>) -> Self {
+        let page_count = ((range.end - range.start) / F::ERASE_SIZE as u32) as usize;
         let mut inner = Self {
-            map: MapStorage::new(flash, MapConfig::new(range), Cache::new(CalculatedPageStates::new(2), ArrayPagePointers::new(), ArrayKeyPointers::new())),
+            map: MapStorage::new(
+                flash,
+                MapConfig::new(range),
+                Cache::new(
+                    CalculatedPageStates::new(page_count),
+                    ArrayPagePointers::new(),
+                    ArrayKeyPointers::new(),
+                ),
+            ),
             buffer: [0; BUFFER_SIZE],
         };
         inner.ensure_initialized();
@@ -162,11 +174,7 @@ impl<F: AsyncMultiwriteNorFlash> StoreInner<F> {
         }
         let _ = block_on(map.erase_all());
         let _ = block_on(map.store_item(&mut buffer[..], &FidoKey::SignCount, &FidoValue::SignCount(0)));
-        let _ = block_on(map.store_item(
-            &mut buffer[..],
-            &FidoKey::RandomCounter,
-            &FidoValue::RandomCounter(0),
-        ));
+        let _ = block_on(map.store_item(&mut buffer[..], &FidoKey::RandomCounter, &FidoValue::RandomCounter(0)));
     }
 
     fn credential(&mut self, slot: u16) -> Result<Option<Arc<Credential>>, StoreError> {
@@ -327,12 +335,11 @@ impl<F: AsyncMultiwriteNorFlash> CredentialStore for FidoStore<'_, F> {
     fn next_sign_count(&mut self) -> Result<u32, StoreError> {
         let mut inner = self.inner.borrow_mut();
         let StoreInner { map, buffer } = &mut *inner;
-        let current = match block_on(map.fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::SignCount))
-            .map_err(map_err::<F>)?
-        {
-            Some(FidoValue::SignCount(n)) => n,
-            _ => 0,
-        };
+        let current =
+            match block_on(map.fetch_item::<FidoValue>(&mut buffer[..], &FidoKey::SignCount)).map_err(map_err::<F>)? {
+                Some(FidoValue::SignCount(n)) => n,
+                _ => 0,
+            };
         let next = current.checked_add(1).ok_or(StoreError::CounterExhausted)?;
         block_on(map.store_item(&mut buffer[..], &FidoKey::SignCount, &FidoValue::SignCount(next)))
             .map_err(map_err::<F>)?;

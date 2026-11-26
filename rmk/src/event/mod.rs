@@ -52,6 +52,8 @@ mod connection;
 mod dfu;
 #[cfg(feature = "dongle")]
 mod dongle;
+#[cfg(feature = "fido2")]
+mod fido;
 mod input;
 #[cfg(feature = "split")]
 mod split;
@@ -64,6 +66,8 @@ pub use connection::{ConnectionStatus, ConnectionStatusChangeEvent, ConnectionTy
 pub use dfu::{DfuCmdEvent, DfuStatusEvent};
 #[cfg(feature = "dongle")]
 pub use dongle::{DongleState, DongleStateEvent};
+#[cfg(feature = "fido2")]
+pub use fido::{FidoStatus, FidoStatusEvent};
 pub use input::{
     Axis, AxisEvent, AxisValType, KeyPos, KeyboardEvent, KeyboardEventSource, ModifierEvent, PointingEvent,
     PointingProcessorEvent, PointingSetCpiEvent, RotaryEncoderPos, TOUCH_MAX_CONTACTS, TouchContact, TouchEvent,

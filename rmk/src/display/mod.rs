@@ -78,6 +78,8 @@ pub use ssd1306;
 use crate::core_traits::Runnable;
 #[cfg(feature = "_ble")]
 use crate::event::ConnectionStatusChangeEvent;
+#[cfg(feature = "fido2")]
+use crate::event::FidoStatusEvent;
 #[cfg(feature = "split")]
 use crate::event::PeripheralBatteryEvent;
 use crate::event::{
@@ -120,6 +122,9 @@ pub struct RenderContext {
     /// Per-peripheral battery status, indexed by peripheral id.
     #[cfg(feature = "split")]
     pub peripheral_batteries: [BatteryStatusEvent; crate::NUM_SPLIT_PERIPHERALS],
+    /// Last FIDO2 authenticator status.
+    #[cfg(feature = "fido2")]
+    pub fido_status: crate::event::FidoStatus,
     /// The dongle's link to its keyboard (only meaningful on a dongle).
     #[cfg(feature = "dongle")]
     pub dongle_state: DongleState,
@@ -152,6 +157,8 @@ impl Default for RenderContext {
             #[cfg(feature = "split")]
             peripheral_batteries: [BatteryStatusEvent(rmk_types::battery::BatteryStatus::Unavailable);
                 crate::NUM_SPLIT_PERIPHERALS],
+            #[cfg(feature = "fido2")]
+            fido_status: crate::event::FidoStatus::Idle,
             #[cfg(feature = "dongle")]
             dongle_state: DongleState::default(),
             modifiers: ModifierCombination::new(),
@@ -226,6 +233,7 @@ pub trait DisplayRenderer<C: PixelColor> {
 /// - `R` — the renderer, defaults to [`LogoRenderer`].
 #[processor(subscribe = [KeyboardEvent, LayerChangeEvent, WpmUpdateEvent, LedIndicatorEvent, ModifierEvent, BatteryStatusEvent, SleepStateEvent])]
 #[cfg_attr(feature = "_ble", processor(subscribe = [ConnectionStatusChangeEvent]))]
+#[cfg_attr(feature = "fido2", processor(subscribe = [FidoStatusEvent]))]
 #[cfg_attr(feature = "split", processor(subscribe = [PeripheralConnectedEvent, CentralConnectedEvent]))]
 #[cfg_attr(feature = "split", processor(subscribe = [PeripheralBatteryEvent]))]
 #[cfg_attr(feature = "dongle", processor(subscribe = [DongleStateEvent]))]
@@ -385,6 +393,12 @@ where
     #[cfg(feature = "_ble")]
     async fn on_connection_status_change_event(&mut self, event: ConnectionStatusChangeEvent) {
         self.ctx.connection = event.0;
+        self.render().await;
+    }
+
+    #[cfg(feature = "fido2")]
+    async fn on_fido_status_event(&mut self, event: FidoStatusEvent) {
+        self.ctx.fido_status = event.0;
         self.render().await;
     }
 

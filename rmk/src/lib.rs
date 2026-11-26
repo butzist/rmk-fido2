@@ -33,7 +33,9 @@ compile_error!("feature `host` requires enabling either `rynk` or `vial`");
 #[cfg(all(feature = "dongle", not(feature = "_ble")))]
 compile_error!("feature `dongle` requires a BLE chip feature (e.g. `nrf52840_ble`)");
 
-#[cfg(all(feature = "fido2", not(feature = "esp32c6_ble")))]
+// Host tests exercise the CTAP workflow with a test key source; firmware still
+// requires the ESP32-C6 HMAC peripheral.
+#[cfg(all(feature = "fido2", not(feature = "esp32c6_ble"), not(feature = "std")))]
 compile_error!("feature `fido2` requires `esp32c6_ble`; FIDO2 is supported only on ESP32-C6");
 
 #[cfg(all(feature = "fido2", feature = "rynk"))]

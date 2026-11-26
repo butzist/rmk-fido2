@@ -797,6 +797,16 @@ async fn gatt_events_task(
                         });
                         let data = &data_buf[..data_len.min(data_buf.len())];
                         let mut control_point_write = false;
+                        let fido_control_point_write = {
+                            #[cfg(feature = "fido2")]
+                            {
+                                event.handle() == server.fido_service.control_point.handle
+                            }
+                            #[cfg(not(feature = "fido2"))]
+                            {
+                                false
+                            }
+                        };
 
                         if event.handle() == output_keyboard.handle {
                             if data_len == 1 {
@@ -818,16 +828,7 @@ async fn gatt_events_task(
                             cccd_updated = true;
                         } else if event.handle() == hid_control_point.handle {
                             control_point_write = true;
-                        } else if {
-                            #[cfg(feature = "fido2")]
-                            {
-                                event.handle() == server.fido_service.control_point.handle
-                            }
-                            #[cfg(not(feature = "fido2"))]
-                            {
-                                false
-                            }
-                        } {
+                        } else if fido_control_point_write {
                             #[cfg(feature = "fido2")]
                             if profile_id == crate::state::current_profile() {
                                 let mut packet = [0u8; 64];

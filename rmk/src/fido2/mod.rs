@@ -3,31 +3,52 @@
 //! The CTAP2 core comes from `se-fido-ctap2`. This module supplies the C6
 //! eFuse-HMAC key backend, a flash-backed credential store, user presence from
 //! a dedicated two-key combo, and the BLE GATT transport glue.
+//!
+//! The CTAP processing path is generic over the key source so the same workflow
+//! can run on the host with deterministic key material.
 
 mod backend;
 pub(crate) mod presence;
 mod store;
+#[cfg(test)]
+mod tests;
 
 use alloc::vec::Vec;
-use core::ops::Range;
 
 use ctap2::{
-    Authenticator, AuthenticatorConfig, Bytes, Presence, PresenceError, PresenceRequest, Status, UvPolicy,
-    UserPresence,
+    Authenticator, AuthenticatorConfig, Bytes, Presence, PresenceError, PresenceRequest, UserPresence, UvPolicy,
 };
-use embassy_futures::select::{Either, select};
+
+#[cfg(feature = "esp32c6_ble")]
+use ctap2::Status;
 use embassy_sync::channel::Channel;
+use embedded_storage_async::nor_flash::MultiwriteNorFlash as AsyncMultiwriteNorFlash;
+
+#[cfg(feature = "esp32c6_ble")]
+use core::ops::Range;
+#[cfg(feature = "esp32c6_ble")]
+use embassy_futures::select::{Either, select};
+#[cfg(feature = "esp32c6_ble")]
 use embassy_time::{Duration, Instant, Timer};
+#[cfg(feature = "esp32c6_ble")]
 use embedded_storage::nor_flash::MultiwriteNorFlash;
+#[cfg(feature = "esp32c6_ble")]
 use esp_hal::hmac::{Hmac, KeyId};
 
 pub use presence::FIDO2_PRESENCE_USER_ID;
 pub use store::{FidoStore, MAX_CREDENTIALS};
 
-use self::backend::C6Backend;
+#[cfg(feature = "esp32c6_ble")]
+use self::backend::C6KeyDerivation;
+use self::backend::{FidoBackend, KeyDerivation};
+#[cfg(feature = "esp32c6_ble")]
 use self::presence::PRESENCE_EVENTS;
 use crate::RawMutex;
+#[cfg(feature = "esp32c6_ble")]
 use crate::core_traits::Runnable;
+#[cfg(feature = "esp32c6_ble")]
+use crate::event::{FidoStatus, FidoStatusEvent, publish_event};
+#[cfg(feature = "esp32c6_ble")]
 use crate::storage::{FlashMutex, SharedFlash};
 
 /// CTAPHID packets from GATT writes: `(BLE profile id, 64-byte packet)`.
@@ -35,9 +56,12 @@ pub(crate) static FIDO_REQUEST: Channel<RawMutex, (u8, [u8; 64]), 8> = Channel::
 /// CTAPHID packets to send as GATT notifications: `(BLE profile id, 64-byte packet)`.
 pub(crate) static FIDO_RESPONSE: Channel<RawMutex, (u8, [u8; 64]), 16> = Channel::new();
 
+#[cfg(feature = "esp32c6_ble")]
 const PRESENCE_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(feature = "esp32c6_ble")]
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(1000);
 
+#[cfg(feature = "esp32c6_ble")]
 fn now_ms() -> u64 {
     Instant::now().duration_since(Instant::MIN).as_millis()
 }
@@ -72,6 +96,26 @@ fn authenticator_config() -> AuthenticatorConfig {
     }
 }
 
+/// Run one CTAP request through the real store and authenticator core.
+///
+/// Firmware and host tests differ only in the [`KeyDerivation`] implementation.
+fn process_ctap_request<'flash, F, K, P>(
+    derivation: K,
+    store: FidoStore<'flash, F>,
+    presence: P,
+    request: &Bytes,
+    now_ms: u64,
+) -> Vec<u8>
+where
+    F: AsyncMultiwriteNorFlash + 'flash,
+    K: KeyDerivation,
+    P: UserPresence,
+{
+    let backend = FidoBackend::new(derivation, store.clone());
+    Authenticator::new(backend, store, presence, authenticator_config()).process(request, now_ms)
+}
+
+#[cfg(feature = "esp32c6_ble")]
 async fn send_packets(profile_id: u8, packets: Vec<[u8; 64]>) {
     for packet in packets {
         FIDO_RESPONSE.send((profile_id, packet)).await;
@@ -82,6 +126,7 @@ async fn send_packets(profile_id: u8, packets: Vec<[u8; 64]>) {
 ///
 /// Add this to `run_all!` on the ESP32-C6 master. The flash partition must be
 /// dedicated to FIDO2 and must not overlap RMK's own storage partition.
+#[cfg(feature = "esp32c6_ble")]
 pub struct FidoService<'flash, 'hw, F>
 where
     F: MultiwriteNorFlash,
@@ -92,6 +137,7 @@ where
     key_id: KeyId,
 }
 
+#[cfg(feature = "esp32c6_ble")]
 impl<'flash, 'hw, F> FidoService<'flash, 'hw, F>
 where
     F: MultiwriteNorFlash,
@@ -106,6 +152,7 @@ where
     }
 }
 
+#[cfg(feature = "esp32c6_ble")]
 impl<F> Runnable for FidoService<'_, '_, F>
 where
     F: MultiwriteNorFlash,
@@ -125,11 +172,18 @@ where
                 ctaphid::Action::Cancel { cid } => {
                     // CANCEL arrives while the authenticator is busy; the
                     // current implementation finishes the pending request first.
+                    publish_event(FidoStatusEvent(FidoStatus::Cancelled));
                     ctaphid.abort(cid);
                 }
                 ctaphid::Action::Process { cid, cmd, payload } => {
                     let request = Bytes::copy_from_slice(&payload);
-                    if needs_presence(&request) {
+                    let presence_gated = needs_presence(&request);
+                    publish_event(FidoStatusEvent(if presence_gated {
+                        FidoStatus::WaitingForPresence
+                    } else {
+                        FidoStatus::Working
+                    }));
+                    if presence_gated {
                         presence::clear_pending();
                         let deadline = Instant::now() + PRESENCE_TIMEOUT;
                         let mut keepalive_at = Instant::now() + KEEPALIVE_INTERVAL;
@@ -158,22 +212,26 @@ where
                             }
                         }
                         if !accepted {
-                            if let Ok(packets) = ctaphid.response(
-                                cid,
-                                cmd,
-                                &[Status::UserActionTimeout.code()],
-                            ) {
+                            publish_event(FidoStatusEvent(FidoStatus::Timeout));
+                            if let Ok(packets) = ctaphid.response(cid, cmd, &[Status::UserActionTimeout.code()]) {
                                 send_packets(profile_id, packets).await;
                             }
                             continue;
                         }
+                        publish_event(FidoStatusEvent(FidoStatus::Working));
                     }
 
                     let flash = SharedFlash::new(self.flash);
                     let store = FidoStore::new(flash, self.flash_range.clone());
-                    let backend = C6Backend::new(&mut self.hmac, self.key_id, store.clone());
-                    let mut authenticator = Authenticator::new(backend, store, ReadyPresence, authenticator_config());
-                    let response = authenticator.process(&request, now_ms());
+                    let derivation = C6KeyDerivation::new(&mut self.hmac, self.key_id);
+                    let response = process_ctap_request(derivation, store, ReadyPresence, &request, packet_now_ms);
+                    let status = match Status::from_code(response[0]) {
+                        Some(Status::Ok) => FidoStatus::Success,
+                        Some(Status::KeepaliveCancel) => FidoStatus::Cancelled,
+                        Some(Status::UserActionTimeout) => FidoStatus::Timeout,
+                        _ => FidoStatus::Failed,
+                    };
+                    publish_event(FidoStatusEvent(status));
 
                     match ctaphid.response(cid, cmd, &response) {
                         Ok(packets) => send_packets(profile_id, packets).await,
@@ -190,4 +248,6 @@ where
 /// Clear FIDO state when a BLE connection ends.
 pub(crate) fn on_disconnect() {
     presence::reset_on_disconnect();
+    #[cfg(feature = "esp32c6_ble")]
+    publish_event(FidoStatusEvent(FidoStatus::Idle));
 }

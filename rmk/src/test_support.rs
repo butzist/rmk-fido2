@@ -184,6 +184,12 @@ impl<const SIZE: usize, const ERASE: usize, const WRITE: usize> embedded_storage
 }
 
 #[cfg(feature = "storage")]
+impl<const SIZE: usize, const ERASE: usize, const WRITE: usize> embedded_storage::nor_flash::MultiwriteNorFlash
+    for InMemoryFlash<SIZE, ERASE, WRITE>
+{
+}
+
+#[cfg(feature = "storage")]
 impl<const SIZE: usize, const ERASE: usize, const WRITE: usize> embedded_storage::nor_flash::NorFlash
     for InMemoryFlash<SIZE, ERASE, WRITE>
 {

@@ -1646,7 +1646,7 @@ impl<'a> Keyboard<'a> {
 
         #[cfg(feature = "fido2")]
         if id == crate::fido2::FIDO2_PRESENCE_USER_ID {
-            crate::fido2::presence::note_user_key(event).await;
+            crate::fido2::presence::note_user_key(event);
             return;
         }
 
