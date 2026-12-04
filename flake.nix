@@ -49,12 +49,15 @@
           rustToolchain
           cargo-binutils
           cargo-expand
+          cargo-nextest
           espflash
           esptool
           espup
           flip-link
           just
+          mold
           pkg-config
+          llvmPackages.clang
           llvmPackages.libclang
         ];
 
@@ -97,11 +100,12 @@
           packages = shellPackages;
 
           env = {
-            # Keep host build scripts on the Nix stdenv compiler; rustc may
-            # otherwise pick the clang wrapper from PATH without libc startup files.
+            # Keep host build scripts on the Nix stdenv compiler, and link Rust
+            # host binaries with the nixpkgs clang wrapper so the `--ld-path=mold`
+            # rustflag resolves against the nixpkgs mold on PATH.
             CC = "${pkgs.stdenv.cc}/bin/cc";
             CXX = "${pkgs.stdenv.cc}/bin/c++";
-            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.stdenv.cc}/bin/cc";
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.llvmPackages.clang}/bin/clang";
             CARGO_NET_GIT_FETCH_WITH_CLI = "true";
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
