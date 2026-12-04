@@ -547,6 +547,32 @@ flowchart LR
 The renderer shows `IDLE`, `PRESENCE`, `WORKING`, `OK`, `FAILED`, `TIMEOUT`, or
 `CANCELLED`, with `PRESENCE` and `WORKING` in yellow and the last three in red.
 Completed statuses stay visible until the next FIDO2 event or BLE disconnect.
+Layout mockups: [idle](eink-mockups/status_idle.png),
+[detailed BLE state](eink-mockups/status_bt_detail.png),
+[FIDO presence](eink-mockups/status_fido_presence.png),
+[FIDO failed](eink-mockups/status_fido_failed.png), and
+[sleeping](eink-mockups/status_sleeping.png). These are generated layout
+mockups, not hardware captures.
+
+### Renderer layout
+
+`Weact154Renderer` draws the layer and WPM in `FONT_6X12`, the selected BLE
+profile beside a Bluetooth icon, the FIDO state beside a key icon, and one
+compact entry per active or bonded BLE profile (`P1 CONN`, `P2 ADV B`). Held
+Shift/Ctrl/Alt/GUI modifiers appear as pills, with active modifiers filled
+yellow, and caps/num lock show lock icons.
+
+On split builds the battery area has `L` and `R` columns: `ctx.battery` is the
+left/central half and `ctx.peripheral_batteries[0]` is the right half. Non-split
+builds show a single full-width `BAT` column. Percentages use `FONT_5X8` labels
+and sit above the battery icons so low values do not collide with the bars.
+Charging is a yellow bolt. Levels are red at 20% or less, yellow from 21-50%,
+and black above 50%.
+
+The bottom row shows `LAYER n` beside a layers icon. `RenderContext` does not
+carry the total number of layers, so the renderer cannot show `n/total` without
+new event plumbing. Time and pairing requests are excluded for the same reason:
+neither is surfaced through `RenderContext` (ADR-040, TODO-040).
 
 `DisplayProcessor` coalesces events with a one-second minimum render interval.
 The panel only supports full refresh, so every flush resets and reinitializes

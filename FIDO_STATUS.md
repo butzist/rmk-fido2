@@ -326,6 +326,19 @@ writes are queued. On disconnect, signal `FIDO_RESET` and replace only that
 profile's server. Concurrent FIDO sessions from multiple profiles remain
 unsupported.
 
+### ADR-040 — E-ink status fields: Accepted
+
+Extend `Weact154Renderer` with held modifiers (Shift/Ctrl/Alt/GUI), both split-half
+battery levels, detailed BLE connection state, and charge status. Keep the
+existing layer, WPM, lock indicators, and FIDO status. Show charging with a bolt
+icon; color battery levels red at 20% or less, yellow from 21-50%, and black
+above 50%. Place percentages above compact battery icons so low values never
+overlap the bars. Use icons for FIDO, Bluetooth, locks, and charging, with
+`FONT_6X12` for primary text and `FONT_5X8` for labels.
+Do not add a clock or a pairing-request field: neither time nor pairing state is
+surfaced through `RenderContext`, so both would need new event plumbing outside
+this change.
+
 ## Prioritized TODOs
 
 ### P0 — FIDO2 feature
@@ -354,6 +367,7 @@ unsupported.
 - [x] TODO-013: Add `eink_weact_154` feature and a JD79660-backed SPI driver.
 - [x] TODO-014: Add battery/connectivity renderer for the e-paper display.
 - [x] TODO-015: Add an opt-in example wiring skeleton; default firmware leaves those pins unused.
+- [x] TODO-040: Add held modifiers, both split-half battery levels, detailed BLE connection state, charge-status icons, severity-colored batteries, an icon-led layout, `LAYER n`, and larger fonts to `Weact154Renderer`. Keep battery labels clear of the bars. Do not add time or pairing request; neither is surfaced in `RenderContext`.
 
 ### P2 — Validation
 
