@@ -65,8 +65,8 @@ use embedded_graphics::prelude::*;
 pub use lcd_async;
 #[cfg(feature = "oled_async")]
 pub use oled_async;
-#[cfg(feature = "eink_weact_29")]
-pub use renderers::weact_29::Weact29Renderer;
+#[cfg(feature = "eink_weact_154")]
+pub use renderers::weact_154::Weact154Renderer;
 pub use renderers::{LogoRenderer, OledRenderer};
 use rmk_macro::processor;
 #[cfg(feature = "_ble")]

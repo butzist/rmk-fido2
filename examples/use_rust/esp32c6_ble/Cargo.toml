@@ -17,7 +17,7 @@ bench = false
 [features]
 # Opt-in: these pins are free on this example board, but another board may
 # need a different wiring skeleton.
-eink_weact_29 = ["rmk/eink_weact_29"]
+eink_weact_154 = ["rmk/eink_weact_154"]
 # Opt-in USB Serial/JTAG console for the authenticated debug/update profile.
 jtag_debug = []
 # Opt-in: allow CTAP `up=false` assertions that name a credential in allowList.

@@ -17,12 +17,12 @@ use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::hmac::{Hmac, KeyId};
 use esp_hal::rng::TrngSource;
-#[cfg(feature = "eink_weact_29")]
+#[cfg(feature = "eink_weact_154")]
 use esp_hal::spi::{
     Mode,
     master::{Config as SpiConfig, Spi},
 };
-#[cfg(feature = "eink_weact_29")]
+#[cfg(feature = "eink_weact_154")]
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
 use esp_radio::ble::controller::BleConnector;
@@ -30,11 +30,11 @@ use esp_storage::FlashStorage;
 use rmk::ble::BleTransport;
 use rmk::config::{BehaviorConfig, PositionalConfig, RmkConfig, StorageConfig, VialConfig};
 use rmk::debounce::default_debouncer::DefaultDebouncer;
-#[cfg(feature = "eink_weact_29")]
-use rmk::display::drivers::weact_29::Weact29Eink;
-#[cfg(feature = "eink_weact_29")]
-use rmk::display::{DisplayProcessor, Weact29Renderer};
-#[cfg(feature = "eink_weact_29")]
+#[cfg(feature = "eink_weact_154")]
+use rmk::display::drivers::weact_154::Weact154Eink;
+#[cfg(feature = "eink_weact_154")]
+use rmk::display::{DisplayProcessor, Weact154Renderer};
+#[cfg(feature = "eink_weact_154")]
 use rmk::embassy_time::Duration;
 use rmk::fido2::FidoService;
 use rmk::host::HostService;
@@ -123,7 +123,7 @@ async fn main(_s: Spawner) {
         cfg!(feature = "silent_auth"),
     );
 
-    #[cfg(feature = "eink_weact_29")]
+    #[cfg(feature = "eink_weact_154")]
     {
         let spi = Spi::new(
             peripherals.SPI2,
@@ -139,12 +139,12 @@ async fn main(_s: Spawner) {
         let dc = Output::new(peripherals.GPIO13, Level::Low, OutputConfig::default());
         let rst = Output::new(peripherals.GPIO14, Level::High, OutputConfig::default());
         let busy = Input::new(peripherals.GPIO15, InputConfig::default().with_pull(Pull::None));
-        let eink = Weact29Eink::new(spi, cs, dc, rst, busy);
-        let mut eink = DisplayProcessor::with_renderer(eink, Weact29Renderer::default())
+        let eink = Weact154Eink::new(spi, cs, dc, rst, busy);
+        let mut eink = DisplayProcessor::with_renderer(eink, Weact154Renderer::default())
             .with_min_render_interval(Duration::from_secs(1));
         run_all!(matrix, storage, ble_transport, wpm_processor, keyboard, fido, eink).await;
     }
 
-    #[cfg(not(feature = "eink_weact_29"))]
+    #[cfg(not(feature = "eink_weact_154"))]
     run_all!(matrix, storage, ble_transport, wpm_processor, keyboard, fido).await;
 }

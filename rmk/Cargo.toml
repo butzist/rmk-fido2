@@ -298,8 +298,8 @@ fido2 = [
     "esp-hal?/unstable",
 ]
 
-## Enable the SPI WeAct 2.9" black/white/red e-paper driver and status renderer.
-eink_weact_29 = ["display"]
+## Enable the SPI WeAct 1.54" black/white/yellow/red e-paper driver and status renderer.
+eink_weact_154 = ["display", "dep:epdsi"]
 
 ## Enable feature if you want to use trouble BLE stack
 _ble = ["dep:trouble-host", "dep:bt-hci", "dep:embassy-crypto", "dep:embassy-crypto-rustcrypto", "dep:rand_chacha", "storage", "rmk-types/_ble"]
@@ -350,6 +350,7 @@ paste = "1"
 display-interface = { version = "0.5", optional = true }
 display-interface-i2c = { version = "0.5", optional = true }
 embedded-graphics = { version = "0.8", optional = true }
+epdsi = { version = "0.10", optional = true, default-features = false }
 lcd-async = { version = "0.1", optional = true, default-features = false }
 oled_async = { version = "0.2.1", optional = true, features = ["i2c"] }
 ssd1306 = { version = "0.10", optional = true, features = ["async"] }

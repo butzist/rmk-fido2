@@ -7,53 +7,40 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::Text;
 use rmk_types::battery::{BatteryStatus, ChargeState};
 
-use super::super::drivers::weact_29::Weact29Color;
-#[cfg(feature = "_ble")]
-use super::super::drivers::weact_29::request_full_refresh;
+use super::super::drivers::weact_154::Weact154Color;
 use crate::display::{DisplayRenderer, RenderContext};
 #[cfg(feature = "fido2")]
 use crate::event::FidoStatus;
 #[cfg(feature = "_ble")]
-use crate::types::ble::BleState;
-#[cfg(feature = "_ble")]
 use crate::types::connection::ConnectionType;
 
-const TEXT_STYLE: MonoTextStyle<'_, Weact29Color> = MonoTextStyle::new(&FONT_6X9, Weact29Color::Black);
+const TEXT_STYLE: MonoTextStyle<'_, Weact154Color> = MonoTextStyle::new(&FONT_6X9, Weact154Color::Black);
 #[cfg(feature = "fido2")]
-const ALERT_TEXT_STYLE: MonoTextStyle<'_, Weact29Color> = MonoTextStyle::new(&FONT_6X9, Weact29Color::Red);
-const STROKE: PrimitiveStyle<Weact29Color> = PrimitiveStyle::with_stroke(Weact29Color::Black, 1);
-const FILL: PrimitiveStyle<Weact29Color> = PrimitiveStyle::with_fill(Weact29Color::Black);
+const ALERT_TEXT_STYLE: MonoTextStyle<'_, Weact154Color> = MonoTextStyle::new(&FONT_6X9, Weact154Color::Red);
+#[cfg(feature = "fido2")]
+const PROGRESS_TEXT_STYLE: MonoTextStyle<'_, Weact154Color> = MonoTextStyle::new(&FONT_6X9, Weact154Color::Yellow);
+const STROKE: PrimitiveStyle<Weact154Color> = PrimitiveStyle::with_stroke(Weact154Color::Black, 1);
+const FILL: PrimitiveStyle<Weact154Color> = PrimitiveStyle::with_fill(Weact154Color::Black);
 
-/// Status renderer for the WeAct 2.9" e-paper panel.
+/// Status renderer for the WeAct 1.54" quad-color e-paper panel.
 ///
 /// Shows layer, WPM, battery level/charging state, the active host link, and
-/// the last FIDO2 status when enabled. A connection change requests a full
-/// refresh so e-paper ghosting is bounded.
+/// the last FIDO2 status when enabled. Idle and success text is black; an
+/// in-progress FIDO2 request is yellow, and a failure, timeout, or cancellation
+/// is red.
 #[derive(Default)]
-pub struct Weact29Renderer {
-    #[cfg(feature = "_ble")]
-    last_connection: Option<u8>,
-}
+pub struct Weact154Renderer;
 
-impl DisplayRenderer<Weact29Color> for Weact29Renderer {
-    async fn render<D: DrawTarget<Color = Weact29Color>>(&mut self, ctx: &RenderContext, display: &mut D) {
-        #[cfg(feature = "_ble")]
-        {
-            let connection = connection_signature(ctx);
-            if self.last_connection.is_some_and(|last| last != connection) {
-                request_full_refresh();
-            }
-            self.last_connection = Some(connection);
-        }
-
-        display.clear(Weact29Color::White).ok();
-        Line::new(Point::new(4, 26), Point::new(123, 26))
+impl DisplayRenderer<Weact154Color> for Weact154Renderer {
+    async fn render<D: DrawTarget<Color = Weact154Color>>(&mut self, ctx: &RenderContext, display: &mut D) {
+        display.clear(Weact154Color::White).ok();
+        Line::new(Point::new(4, 26), Point::new(195, 26))
             .into_styled(STROKE)
             .draw(display)
             .ok();
 
         if ctx.sleeping {
-            Text::new("SLEEPING", Point::new(4, 44), TEXT_STYLE).draw(display).ok();
+            Text::new("SLEEPING", Point::new(4, 48), TEXT_STYLE).draw(display).ok();
             return;
         }
 
@@ -72,15 +59,43 @@ impl DisplayRenderer<Weact29Color> for Weact29Renderer {
                 FidoStatus::Timeout => "TIMEOUT",
                 FidoStatus::Cancelled => "CANCELLED",
             };
-            let alert = matches!(
-                ctx.fido_status,
-                FidoStatus::Failed | FidoStatus::Timeout | FidoStatus::Cancelled
-            );
-            let style = if alert { ALERT_TEXT_STYLE } else { TEXT_STYLE };
+            let style = match ctx.fido_status {
+                FidoStatus::Failed | FidoStatus::Timeout | FidoStatus::Cancelled => ALERT_TEXT_STYLE,
+                FidoStatus::WaitingForPresence | FidoStatus::Working => PROGRESS_TEXT_STYLE,
+                _ => TEXT_STYLE,
+            };
             let mut fido_text: heapless::String<16> = heapless::String::new();
             write!(fido_text, "FIDO {state}").ok();
-            Text::new(&fido_text, Point::new(4, 44), style).draw(display).ok();
+            Text::new(&fido_text, Point::new(4, 48), style).draw(display).ok();
         }
+
+        let mut connection_text: heapless::String<16> = heapless::String::new();
+        #[cfg(feature = "_ble")]
+        match ctx.connection.decide_active() {
+            Some(ConnectionType::Usb) => write!(connection_text, "LINK USB").ok(),
+            Some(ConnectionType::Ble) => write!(connection_text, "LINK BLE").ok(),
+            None => write!(connection_text, "LINK NONE").ok(),
+        };
+        #[cfg(not(feature = "_ble"))]
+        write!(connection_text, "LINK WIRED").ok();
+        Text::new(&connection_text, Point::new(4, 72), TEXT_STYLE)
+            .draw(display)
+            .ok();
+
+        let mut status: heapless::String<32> = heapless::String::new();
+        write!(
+            status,
+            "{} Caps {} Num {}",
+            if ctx.key_press_latch || ctx.key_pressed {
+                "KEY"
+            } else {
+                "IDLE"
+            },
+            ctx.caps_lock as u8,
+            ctx.num_lock as u8
+        )
+        .ok();
+        Text::new(&status, Point::new(4, 96), TEXT_STYLE).draw(display).ok();
 
         let mut battery_text: heapless::String<32> = heapless::String::new();
         let level = match *ctx.battery {
@@ -118,14 +133,14 @@ impl DisplayRenderer<Weact29Color> for Weact29Renderer {
                 0
             }
         };
-        Text::new(&battery_text, Point::new(4, 218), TEXT_STYLE)
+        Text::new(&battery_text, Point::new(4, 152), TEXT_STYLE)
             .draw(display)
             .ok();
 
         const BAR_X: i32 = 4;
-        const BAR_Y: i32 = 232;
-        const BAR_W: i32 = 120;
-        const BAR_H: i32 = 12;
+        const BAR_Y: i32 = 168;
+        const BAR_W: i32 = 192;
+        const BAR_H: i32 = 14;
         Rectangle::new(Point::new(BAR_X, BAR_Y), Size::new(BAR_W as u32, BAR_H as u32))
             .into_styled(STROKE)
             .draw(display)
@@ -140,51 +155,7 @@ impl DisplayRenderer<Weact29Color> for Weact29Renderer {
             .draw(display)
             .ok();
         }
-
-        let mut connection_text: heapless::String<16> = heapless::String::new();
-        #[cfg(feature = "_ble")]
-        match ctx.connection.decide_active() {
-            Some(ConnectionType::Usb) => write!(connection_text, "LINK USB").ok(),
-            Some(ConnectionType::Ble) => write!(connection_text, "LINK BLE").ok(),
-            None => write!(connection_text, "LINK NONE").ok(),
-        };
-        #[cfg(not(feature = "_ble"))]
-        write!(connection_text, "LINK WIRED").ok();
-        Text::new(&connection_text, Point::new(4, 260), TEXT_STYLE)
-            .draw(display)
-            .ok();
-
-        let mut status: heapless::String<32> = heapless::String::new();
-        write!(
-            status,
-            "{} Caps {} Num {}",
-            if ctx.key_press_latch || ctx.key_pressed {
-                "KEY"
-            } else {
-                "IDLE"
-            },
-            ctx.caps_lock as u8,
-            ctx.num_lock as u8
-        )
-        .ok();
-        Text::new(&status, Point::new(4, 278), TEXT_STYLE).draw(display).ok();
     }
-}
-
-#[cfg(feature = "_ble")]
-fn connection_signature(ctx: &RenderContext) -> u8 {
-    let usb = match ctx.connection.usb {
-        crate::types::connection::UsbState::Disabled => 0,
-        crate::types::connection::UsbState::Enabled => 1,
-        crate::types::connection::UsbState::Configured => 2,
-        crate::types::connection::UsbState::Suspended => 3,
-    };
-    let ble = if ctx.connection.selected_profile().state == BleState::Connected {
-        0x04
-    } else {
-        0
-    };
-    usb | ble | (ctx.connection.selected << 4)
 }
 
 #[cfg(test)]
@@ -195,28 +166,26 @@ mod tests {
     use embedded_graphics::geometry::OriginDimensions;
     use std::vec::Vec;
 
-    #[cfg(feature = "_ble")]
-    use crate::display::drivers::weact_29::take_full_refresh_requested;
-    use crate::display::drivers::weact_29::{HEIGHT, WIDTH};
+    use crate::display::drivers::weact_154::{HEIGHT, WIDTH};
 
-    /// A 128x296 draw target. This exercises the renderer without an SPI bus or
+    /// A 200x200 draw target. This exercises the renderer without an SPI bus or
     /// any of the panel driver's command sequence.
     struct TestDisplay {
-        pixels: [Weact29Color; WIDTH * HEIGHT],
+        pixels: [Weact154Color; WIDTH * HEIGHT],
         clears: usize,
     }
 
     impl Default for TestDisplay {
         fn default() -> Self {
             Self {
-                pixels: [Weact29Color::White; WIDTH * HEIGHT],
+                pixels: [Weact154Color::White; WIDTH * HEIGHT],
                 clears: 0,
             }
         }
     }
 
     impl TestDisplay {
-        fn region(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<Weact29Color> {
+        fn region(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<Weact154Color> {
             let mut region = Vec::new();
             for y in y0..y1 {
                 for x in x0..x1 {
@@ -229,25 +198,23 @@ mod tests {
         fn any_ink(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
             self.region(x0, y0, x1, y1)
                 .iter()
-                .any(|color| *color != Weact29Color::White)
+                .any(|color| *color != Weact154Color::White)
         }
 
         fn count_black(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> usize {
             self.region(x0, y0, x1, y1)
                 .iter()
-                .filter(|color| **color == Weact29Color::Black)
+                .filter(|color| **color == Weact154Color::Black)
                 .count()
         }
 
-        fn any_red(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
-            self.region(x0, y0, x1, y1)
-                .iter()
-                .any(|color| *color == Weact29Color::Red)
+        fn any_color(&self, color: Weact154Color, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+            self.region(x0, y0, x1, y1).iter().any(|pixel| *pixel == color)
         }
     }
 
     impl DrawTarget for TestDisplay {
-        type Color = Weact29Color;
+        type Color = Weact154Color;
         type Error = core::convert::Infallible;
 
         fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
@@ -288,7 +255,7 @@ mod tests {
 
     #[test]
     fn sleeping_render_shows_only_sleeping_status() {
-        let mut renderer = Weact29Renderer::default();
+        let mut renderer = Weact154Renderer::default();
         let mut display = TestDisplay::default();
         let mut ctx = RenderContext::default();
         ctx.sleeping = true;
@@ -296,15 +263,15 @@ mod tests {
         block_on(renderer.render(&ctx, &mut display));
 
         assert_eq!(display.clears, 1);
-        assert_text(&display, "SLEEPING", Point::new(4, 44));
+        assert_text(&display, "SLEEPING", Point::new(4, 48));
         assert!(!display.any_ink(4, 12, 100, 21));
-        assert!(!display.any_ink(4, 218, 100, 227));
-        assert!(display.any_ink(4, 26, 124, 27));
+        assert!(!display.any_ink(4, 152, 100, 161));
+        assert!(display.any_ink(4, 26, 196, 27));
     }
 
     #[test]
     fn status_render_draws_expected_fields_and_battery_bar() {
-        let mut renderer = Weact29Renderer::default();
+        let mut renderer = Weact154Renderer::default();
         let mut display = TestDisplay::default();
         let mut ctx = RenderContext::default();
         ctx.layer = 2;
@@ -319,56 +286,40 @@ mod tests {
         block_on(renderer.render(&ctx, &mut display));
 
         assert_text(&display, "Layer 2  WPM 007", Point::new(4, 12));
-        assert_text(&display, "BAT 42%+", Point::new(4, 218));
+        assert_text(&display, "BAT 42%+", Point::new(4, 152));
         #[cfg(feature = "_ble")]
-        assert_text(&display, "LINK NONE", Point::new(4, 260));
+        assert_text(&display, "LINK NONE", Point::new(4, 72));
         #[cfg(not(feature = "_ble"))]
-        assert_text(&display, "LINK WIRED", Point::new(4, 260));
-        assert_text(&display, "KEY Caps 1 Num 0", Point::new(4, 278));
-        // 42% of the usable bar width, 8 pixels tall.
-        assert_eq!(display.count_black(6, 234, 55, 242), 49 * 8);
+        assert_text(&display, "LINK WIRED", Point::new(4, 72));
+        assert_text(&display, "KEY Caps 1 Num 0", Point::new(4, 96));
+        // 42% of the usable bar width, 10 pixels tall.
+        assert_eq!(display.count_black(6, 170, 85, 180), 79 * 10);
     }
 
     #[cfg(feature = "fido2")]
     #[test]
-    fn status_render_draws_latest_fido_status() {
-        let mut renderer = Weact29Renderer::default();
+    fn status_render_colors_latest_fido_status() {
+        let mut renderer = Weact154Renderer::default();
         let mut display = TestDisplay::default();
         let mut ctx = RenderContext::default();
 
         block_on(renderer.render(&ctx, &mut display));
-        assert_text(&display, "FIDO IDLE", Point::new(4, 44));
+        assert_text(&display, "FIDO IDLE", Point::new(4, 48));
 
         ctx.fido_status = FidoStatus::WaitingForPresence;
         block_on(renderer.render(&ctx, &mut display));
-        assert_text(&display, "FIDO PRESENCE", Point::new(4, 44));
+        assert!(display.any_color(Weact154Color::Yellow, 4, 48, 100, 58));
+
+        ctx.fido_status = FidoStatus::Working;
+        block_on(renderer.render(&ctx, &mut display));
+        assert!(display.any_color(Weact154Color::Yellow, 4, 48, 100, 58));
 
         ctx.fido_status = FidoStatus::Success;
         block_on(renderer.render(&ctx, &mut display));
-        assert_text(&display, "FIDO OK", Point::new(4, 44));
+        assert_text(&display, "FIDO OK", Point::new(4, 48));
 
         ctx.fido_status = FidoStatus::Failed;
         block_on(renderer.render(&ctx, &mut display));
-        assert!(display.any_red(4, 44, 100, 54));
-    }
-
-    #[cfg(feature = "_ble")]
-    #[test]
-    fn connection_change_requests_full_refresh() {
-        let mut renderer = Weact29Renderer::default();
-        let mut display = TestDisplay::default();
-        let mut ctx = RenderContext::default();
-
-        let _ = take_full_refresh_requested();
-        block_on(renderer.render(&ctx, &mut display));
-        assert!(!take_full_refresh_requested());
-
-        ctx.connection.selected = 1;
-        block_on(renderer.render(&ctx, &mut display));
-        assert!(take_full_refresh_requested());
-
-        ctx.wpm = 12;
-        block_on(renderer.render(&ctx, &mut display));
-        assert!(!take_full_refresh_requested());
+        assert!(display.any_color(Weact154Color::Red, 4, 48, 100, 58));
     }
 }

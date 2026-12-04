@@ -40,9 +40,9 @@ cargo build --release --manifest-path examples/use_rust/esp32c6_ble/Cargo.toml \
 
 # Opt-in e-paper wiring
 cargo check --manifest-path examples/use_rust/esp32c6_ble/Cargo.toml \
-  --target riscv32imac-unknown-none-elf --features eink_weact_29
+  --target riscv32imac-unknown-none-elf --features eink_weact_154
 cargo build --release --manifest-path examples/use_rust/esp32c6_ble/Cargo.toml \
-  --target riscv32imac-unknown-none-elf --features eink_weact_29
+  --target riscv32imac-unknown-none-elf --features eink_weact_154
 
 # Nix package
 nix build .#firmware --extra-experimental-features 'nix-command flakes'
@@ -122,17 +122,17 @@ CTAPHID packets), Status `0xF1DA` (notify response packets), Protocol Version
 
 ### ADR-012 — E-ink display: Accepted
 
-Support the WeAct 2.9" black/white/red panel (128x296, SSD1680/SSD1683 family)
-through RMK's `DisplayDriver`/`DisplayProcessor`, with a renderer for battery
-level/charging state and USB/BLE connectivity.
+Support the WeAct 1.54" black/white/yellow/red panel (200x200, JD79660AA
+controller) through RMK's `DisplayDriver`/`DisplayProcessor`, with a renderer for
+battery level/charging state and USB/BLE connectivity.
 
 ### ADR-013 — E-ink refresh policy: Accepted
 
 E-paper is slow and has limited refresh life. Use event-driven refresh,
-coalesced by `DisplayProcessor::with_min_render_interval`, and use a full
-refresh on connection changes, the first refresh, or after eight partial
-updates. The implementation follows this policy; timing and ghosting still need
-hardware validation (TODO-018).
+coalesced by `DisplayProcessor::with_min_render_interval`. The JD79660AA panel
+only supports full refresh, so every flush resets and reinitializes the
+controller, writes the complete frame, waits for busy, and puts the panel back
+to sleep. Timing and image quality still need hardware validation (TODO-018).
 
 ### ADR-014 — Presence cancellation: Partially implemented
 
@@ -189,21 +189,22 @@ mode does not try to resolve patch sources absent from the lock file.
 
 ### ADR-022 — E-ink driver interface: Accepted
 
-Implement `Weact29Eink` over `embedded_hal_async::spi::SpiBus<u8>` with discrete
-CS/DC/RST/BUSY pins and owned monochrome planes. The initial `BinaryColor`
-framebuffer was superseded by ADR-038, which enables the red plane.
+Implement `Weact154Eink` over `embedded_hal_async::spi::SpiBus<u8>` with
+discrete CS/DC/RST/BUSY pins and an owned 2-bits-per-pixel framebuffer. Command
+sequences come from the `epdsi` crate's JD79660 controller. The initial
+`BinaryColor` framebuffer was superseded by ADR-038.
 
 ### ADR-023 — E-ink example wiring: Accepted
 
-Expose `eink_weact_29` as an opt-in feature of the ESP32-C6 example, with
+Expose `eink_weact_154` as an opt-in feature of the ESP32-C6 example, with
 SCK=GPIO10, MOSI=GPIO11, CS=GPIO12, DC=GPIO13, RST=GPIO14, BUSY=GPIO15. Do not
 enable it in the default firmware because those pins can conflict with real
 board wiring.
 
 ### ADR-024 — E-ink renderer testing: Accepted
 
-Test `Weact29Renderer` through the existing generic `DisplayRenderer`/
-`DrawTarget` boundary with an in-memory 128x296 binary target. Do not mock the
+Test `Weact154Renderer` through the existing generic `DisplayRenderer`/
+`DrawTarget` boundary with an in-memory 200x200 color target. Do not mock the
 SPI bus for renderer tests; panel command timing stays hardware validation.
 
 ### ADR-025 — Host FIDO test seam: Accepted
@@ -218,7 +219,7 @@ builds stay C6-only.
 
 Publish `FidoStatusEvent` from `FidoService` through RMK's existing event bus.
 `DisplayProcessor` copies it into `RenderContext.fido_status`, and
-`Weact29Renderer` draws the last status with the existing `DisplayRenderer`/
+`Weact154Renderer` draws the last status with the existing `DisplayRenderer`/
 `DrawTarget` boundary. Completed statuses stay latched until the next FIDO event
 or BLE disconnect.
 
@@ -309,12 +310,13 @@ tests and other callers. Do not cancel an in-flight CTAP operation by dropping
 its future: a flash write could be interrupted. CANCEL still ends only the
 presence wait (ADR-020, TD-004).
 
-### ADR-038 — Tri-color e-ink renderer: Accepted
+### ADR-038 — Quad-color e-ink renderer: Accepted
 
-Represent panel pixels as `Weact29Color` (`White`, `Black`, `Red`) and write both
-BW and red RAM planes. Draw normal status text and the battery bar in black, and
-draw FIDO `FAILED`, `TIMEOUT`, and `CANCELLED` text in red. Panel LUT and refresh
-timing still need hardware validation (TD-008).
+Represent panel pixels as `Weact154Color` (`Black`, `White`, `Yellow`, `Red`) and
+pack them at two bits per pixel into the JD79660 frame. Draw normal status text
+and the battery bar in black, in-progress FIDO `PRESENCE`/`WORKING` text in
+yellow, and FIDO `FAILED`, `TIMEOUT`, and `CANCELLED` text in red. Panel refresh
+timing still needs hardware validation (TD-008).
 
 ### ADR-039 — Per-profile CTAPHID state: Accepted
 
@@ -349,7 +351,7 @@ unsupported.
 
 ### P1 — E-ink status display
 
-- [x] TODO-013: Add `eink_weact_29` feature and SSD1680-compatible SPI driver.
+- [x] TODO-013: Add `eink_weact_154` feature and a JD79660-backed SPI driver.
 - [x] TODO-014: Add battery/connectivity renderer for the e-paper display.
 - [x] TODO-015: Add an opt-in example wiring skeleton; default firmware leaves those pins unused.
 
@@ -362,7 +364,7 @@ unsupported.
 - [x] TODO-020: Run `cargo build --release` for the C6 target.
 - [x] TODO-021: Verify `fido2` fails to compile when `esp32c6_ble` is absent (`check-guard-6.txt`).
 - [x] TODO-022: Audit and synchronize the Mermaid diagrams in `docs/fido2-architecture.md` (FIDO2 workflows plus e-ink refresh) with the current implementation. Repeat after every later workflow change.
-- [x] TODO-023: Add host-side `Weact29Renderer` tests using an in-memory `DrawTarget`; no SPI or panel driver is involved.
+- [x] TODO-023: Add host-side `Weact154Renderer` tests using an in-memory `DrawTarget`; no SPI or panel driver is involved.
 - [x] TODO-024: Add host FIDO workflow tests with a test key source and `InMemoryFlash`; cover registration, assertion, signature verification, counter persistence, duplicate IDs, and presence gating.
 - [x] TODO-025: Audit async use in the new FIDO/e-ink code; keep real waits async and remove the needless async key-presence hook.
 - [x] TODO-026: Publish FIDO status events and render the last status on the opt-in e-paper display, with host renderer coverage.
@@ -377,7 +379,7 @@ unsupported.
 - [x] TODO-035: Provide scripts, `just` recipes, and an ordered runbook for key generation, eFuse burning, signed images, JTAG/Secure Boot lockdown, flash-encryption release mode, and encrypted updates.
 - [x] TODO-036: Support CTAP `up=false` assertions behind the example's `silent_auth` feature, with allow-list and CBOR checks covered by host tests.
 - [x] TODO-037: Switch ESP32-C6 firmware to `AsyncAuthenticator` with async store/backend adapters and yielding HMAC polls.
-- [x] TODO-038: Replace the e-paper `BinaryColor` framebuffer with tri-color `Weact29Color` and use red for FIDO alert states.
+- [x] TODO-038: Replace the e-paper `BinaryColor` framebuffer with quad-color `Weact154Color`, using yellow for in-progress states and red for FIDO alerts.
 - [x] TODO-039: Keep CTAPHID state per BLE profile and reset only the disconnected profile's server.
 
 ## TECHDEBT
@@ -395,12 +397,12 @@ credential operations, and HMAC waits no longer call `block_on`. The synchronous
 disconnected profile's server. Only the selected profile is served; concurrent
 FIDO sessions from multiple profiles remain unsupported.
 
-### TD-003 — E-paper red plane initially unused (resolved)
+### TD-003 — E-paper color initially unused (resolved)
 
-The driver now uses `Weact29Color` and writes both BW and red RAM planes. The
-renderer draws FIDO failure, timeout, and cancellation text in red; host tests
-cover plane packing and red output. LUT and refresh timing remain unvalidated
-(TD-008).
+The driver now uses `Weact154Color` and packs the full quad-color frame at two
+bits per pixel. The renderer draws in-progress FIDO states in yellow and failure,
+timeout, and cancellation text in red; host tests cover pixel packing and color
+output. Refresh timing remains unvalidated (TD-008).
 
 ### TD-004 — CANCEL cannot interrupt CTAP processing after presence (accepted)
 
@@ -428,12 +430,13 @@ non-empty allow list; host tests cover both policies and fail-closed parsing.
 source omits that file. The upstream `main` still declares the same path as of
 2026-11-26, so keep the stub until that metadata is fixed upstream.
 
-### TD-008 — E-paper partial refresh is unvalidated
+### TD-008 — E-paper full refresh is unvalidated
 
-The driver uses the SSD1680-compatible partial-update control byte `0x0C` and
-forces a full refresh after eight partials. No panel LUT tuning, timing
-measurement, or ghosting assessment has been done on hardware. Treat the
-partial path as provisional until TODO-018 passes.
+The JD79660AA panel only supports full refresh, so every flush resets and
+reinitializes the controller, writes the complete frame, waits for busy, and
+puts the panel back to sleep. No timing measurement or image-quality assessment
+has been done on hardware. Treat refresh behavior as provisional until TODO-018
+passes.
 
 ### TD-009 — HMAC busy polling yields in firmware
 
@@ -476,11 +479,10 @@ images and the archived per-board key.
   (TD-007).
 - E-ink: driver, renderer, documentation, and opt-in example wiring are
   implemented. `cargo check` and `cargo build --release` pass with
-  `eink_weact_29`; the combined `eink_weact_29,silent_auth,jtag_debug` example
-  build also passes. Host unit tests cover both framebuffer planes and renderer
-  output (sleeping/status fields/battery bar/FIDO status, red FIDO alerts, and
-  full-refresh request on connection change with `_ble`). No SPI driver is
-  mocked.
+  `eink_weact_154`; the combined `eink_weact_154,silent_auth,jtag_debug` example
+  build also passes. Host unit tests cover 2-bits-per-pixel packing and renderer
+  output (sleeping/status fields/battery bar/FIDO status, yellow in-progress and
+  red FIDO alerts). No SPI driver is mocked.
 - Async audit: FIDO GATT/channel/timer waits and e-paper SPI/timer waits are
   genuinely async. Presence key tracking is synchronous. Firmware runs
   `AsyncAuthenticator` with async store and HMAC adapters (ADR-037); the

@@ -201,17 +201,12 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["Keyboard status event"] --> B["DisplayProcessor coalesces for 1s"]
-    B --> C["Weact29Renderer draws Weact29Color framebuffer"]
-    C --> D{"Connection signature changed?"}
-    D -- "Yes" --> E["Request full refresh"]
-    D -- "No" --> F{"Partial refresh budget left?"}
-    F -- "No" --> E
-    E --> G["Write BW and red RAM"]
-    F -- "Yes" --> H["Write BW and red RAM"]
-    G --> I["Update control 0xF7 and activate"]
-    H --> J["Update control 0x0C and activate"]
-    I --> K["Wait for busy to clear, then sleep"]
-    J --> K
+    B --> C["Weact154Renderer draws Weact154Color framebuffer"]
+    C --> D["Pack two bits per pixel"]
+    D --> E["Reset and reinitialize the JD79660 controller"]
+    E --> F["Write the full frame"]
+    F --> G["Trigger a full refresh"]
+    G --> H["Wait for busy to clear, then sleep"]
 ```
 
 ## Security properties
@@ -511,13 +506,13 @@ Change the flash range only if it overlaps RMK's own storage configuration.
 
 ## E-ink status display
 
-The fork also supports the WeAct 2.9" black/white/red panel (128x296,
-SSD1680/SSD1683 command set). The driver and renderer are behind
-`rmk/eink_weact_29`; the ESP32-C6 example exposes an opt-in
-`eink_weact_29` feature that is **not** enabled in the default firmware:
+The fork also supports the WeAct 1.54" black/white/yellow/red panel (200x200,
+JD79660AA controller). The driver and renderer are behind
+`rmk/eink_weact_154`; the ESP32-C6 example exposes an opt-in
+`eink_weact_154` feature that is **not** enabled in the default firmware:
 
 ```sh
-cargo build --release --features eink_weact_29
+cargo build --release --features eink_weact_154
 ```
 
 The example skeleton uses these pins; they are free in the example keymap but
@@ -532,30 +527,32 @@ may conflict with a real board, so change them in `main.rs` as needed:
 | RST | GPIO14 |
 | BUSY | GPIO15 |
 
-`Weact29Eink` implements RMK's `DisplayDriver` over an async `SpiBus<u8>` and
-keeps separate black and red framebuffer planes. `Weact29Renderer` shows layer,
-WPM, battery level/charging state, the active USB/BLE link, and FIDO2 status.
-Normal fields are black; FIDO failure, timeout, and cancellation text is red.
+`Weact154Eink` implements RMK's `DisplayDriver` over an async `SpiBus<u8>` and
+packs the quad-color framebuffer at two bits per pixel. Command sequences and
+busy handling come from the `epdsi` crate, which drives the JD79660AA
+controller. `Weact154Renderer` shows layer, WPM, battery level/charging state,
+the active USB/BLE link, and FIDO2 status. Normal fields are black, an
+in-progress FIDO2 request is yellow, and failure, timeout, or cancellation text
+is red.
 
 ```mermaid
 flowchart LR
     A["FidoService"] --> B["FidoStatusEvent"]
     B --> C["DisplayProcessor"]
     C --> D["RenderContext.fido_status"]
-    D --> E["Weact29Renderer"]
+    D --> E["Weact154Renderer"]
     E --> F["E-paper panel"]
 ```
 
 The renderer shows `IDLE`, `PRESENCE`, `WORKING`, `OK`, `FAILED`, `TIMEOUT`, or
-`CANCELLED`, with the last three in red. Completed statuses stay visible until
-the next FIDO2 event or BLE disconnect.
+`CANCELLED`, with `PRESENCE` and `WORKING` in yellow and the last three in red.
+Completed statuses stay visible until the next FIDO2 event or BLE disconnect.
 
 `DisplayProcessor` coalesces events with a one-second minimum render interval.
-The renderer requests a full refresh when the connection signature changes; the
-driver also forces a full refresh after eight partial refreshes to limit
-ghosting. Every flush writes both the black and red RAM planes, waits for the
-panel's busy line, and puts the panel to sleep. Refresh timing and image quality
-still need hardware validation.
+The panel only supports full refresh, so every flush resets and reinitializes
+the controller, sends the complete frame, waits for the panel's busy line, and
+puts the panel back to sleep. A full refresh takes roughly 20 seconds; refresh
+timing and image quality still need hardware validation.
 
 ## Known limitations
 
@@ -572,8 +569,8 @@ still need hardware validation.
   profile, but concurrent FIDO sessions from multiple profiles remain
   unsupported.
 - The credential store holds at most 16 credentials.
-- The e-paper renderer uses `Weact29Color` for black/white/red output, but
-  partial refresh timing and ghosting are not yet hardware-validated.
+- The e-paper renderer uses `Weact154Color` for black/white/yellow/red output,
+  but full-refresh timing and image quality are not yet hardware-validated.
 - The firmware build and release build pass, but hardware validation of
   WebAuthn registration/authentication, split coexistence, e-paper timing,
   eFuse read-protection, and JTAG state is still pending.
